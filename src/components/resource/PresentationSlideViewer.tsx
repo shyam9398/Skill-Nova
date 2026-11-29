@@ -62,8 +62,9 @@ export const PresentationSlideViewer: React.FC<PresentationSlideViewerProps> = (
     if (currentRelativeIndex >= Math.min(2, totalAccessible - 1)) {
       hasRecordedSlideActivity.current = true;
       const currentUser = dataService.getCurrentUser();
+      if (!currentUser?.id) return;
       void dataService.recordStudentActivity({
-        student_id: currentUser?.id || 'usr-student-1',
+        student_id: currentUser.id,
         course_id: presentation.course_id,
         activity_type: 'slide_view',
         item_id: presentation.id,

@@ -48,8 +48,9 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
     if (hasRecordedActivityRef.current || !cleanUrl) return;
     hasRecordedActivityRef.current = true;
     const currentUser = dataService.getCurrentUser();
+    if (!currentUser?.id) return;
     void dataService.recordStudentActivity({
-      student_id: currentUser?.id || 'usr-student-1',
+      student_id: currentUser.id,
       activity_type: 'video_view',
       item_id: cleanUrl,
       item_title: title || 'Video Lesson',

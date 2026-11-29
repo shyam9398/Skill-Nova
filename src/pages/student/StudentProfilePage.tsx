@@ -33,14 +33,14 @@ export const StudentProfilePage: React.FC = () => {
 
   // Active user resolution
   const user = currentUser || dataService.getCurrentUser() || {
-    id: 'student-session',
-    full_name: 'SkillNova Student',
-    email: 'student@skillnova.edu',
-    username: 'student',
-    avatar_url: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-    college: 'SkillNova Engineering Academy',
-    branch: 'Computer Science & Engineering',
-    year_of_study: '3rd Year (Batch 2026)',
+    id: '',
+    full_name: '',
+    email: '',
+    username: '',
+    avatar_url: '',
+    college: '',
+    branch: '',
+    year_of_study: '',
     status: 'active' as const,
     role: 'student' as const
   };

@@ -39,8 +39,9 @@ export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = (
     const timer = window.setTimeout(() => {
       hasRecordedActivityRef.current = true;
       const currentUser = dataService.getCurrentUser();
+      if (!currentUser?.id) return;
       void dataService.recordStudentActivity({
-        student_id: currentUser?.id || 'usr-student-1',
+        student_id: currentUser.id,
         activity_type: resourceType === 'ppt' ? 'slide_view' : 'pdf_view',
         item_id: url,
         item_title: title || 'Learning Resource',

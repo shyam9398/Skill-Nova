@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Editor from '@monaco-editor/react';
 import {
   Play, Square, RotateCcw, Trash2, Save, Send, Code2,
-  Terminal, Sparkles, CheckCircle2, AlertCircle, Info,
-  Smartphone, Monitor, ChevronDown, Check, Loader2, ArrowRight
+  Terminal, Sparkles, CheckCircle2, AlertCircle,
+  Loader2, Edit3, FolderOpen, Plus, X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { dataService } from '../../services/dataService';
+import type { StudentSavedCode } from '../../types';
 
 interface PythonCodingLabProps {
   courseId: string;
@@ -14,6 +15,8 @@ interface PythonCodingLabProps {
   initialCode?: string;
   practicalId?: string;
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const STARTER_SNIPPETS = [
   {
@@ -208,13 +211,14 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
   practicalId = 'lab-py-01'
 }) => {
   const { currentUser } = useAuth();
+  const studentId = currentUser?.id || '';
+
   const [code, setCode] = useState(
     initialCode ||
-    localStorage.getItem(`skillnova_code_${courseId}_${practicalId}`) ||
     STARTER_SNIPPETS[0].code
   );
 
-  const [inputLines, setInputLines] = useState<string>('Aarav Sharma\nFull Stack Developer');
+  const [inputLines, setInputLines] = useState<string>('');
   const [outputLogs, setOutputLogs] = useState<{ type: 'stdout' | 'stderr' | 'info'; text: string }[]>([
     { type: 'info', text: 'SkillNova Python 3.12 WebAssembly Runtime ready.\nClick "Run Code" to execute in browser thread.\n' }
   ]);
@@ -224,10 +228,54 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
   const [runtimeStatusMessage, setRuntimeStatusMessage] = useState('Initializing WebAssembly runtime...');
   const [executionTimeMs, setExecutionTimeMs] = useState<number | null>(null);
   const [activeMobileTab, setActiveMobileTab] = useState<'editor' | 'input' | 'output'>('editor');
-  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
-  const [submissionFeedback, setSubmissionFeedback] = useState<string | null>(null);
+
+  // Saved Codes State (Supabase student_saved_codes)
+  const [savedCodes, setSavedCodes] = useState<StudentSavedCode[]>([]);
+  const [activeSavedCode, setActiveSavedCode] = useState<StudentSavedCode | null>(null);
+  const [isLoadingSavedCodes, setIsLoadingSavedCodes] = useState(false);
+  const [isSavingCode, setIsSavingCode] = useState(false);
+  const [isDeletingCode, setIsDeletingCode] = useState(false);
+
+  // Dialogs: Save/Rename & Delete Confirmation
+  const [titleDialogMode, setTitleDialogMode] = useState<'create' | 'rename' | null>(null);
+  const [titleInput, setTitleInput] = useState('');
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+  // Toast / Feedback Notifications
+  const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [submissionFeedback, setSubmissionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+
+  const showSaveNotice = (type: 'success' | 'error', message: string) => {
+    setSaveFeedback({ type, message });
+    setTimeout(() => setSaveFeedback(null), 4500);
+  };
+
+  const fetchSavedCodes = useCallback(async () => {
+    if (!studentId) {
+      setSavedCodes([]);
+      setActiveSavedCode(null);
+      return;
+    }
+    setIsLoadingSavedCodes(true);
+    const { data, error } = await dataService.getSavedPythonCodes(studentId);
+    setIsLoadingSavedCodes(false);
+    if (error) {
+      showSaveNotice('error', `Could not load saved codes: ${error}`);
+      return;
+    }
+    setSavedCodes(data);
+    setActiveSavedCode((prev) => {
+      if (!prev) return null;
+      return data.find((item) => item.id === prev.id) || null;
+    });
+  }, [studentId]);
+
+  useEffect(() => {
+    void fetchSavedCodes();
+  }, [fetchSavedCodes]);
 
   // Initialize Pyodide Web Worker
   useEffect(() => {
@@ -334,45 +382,181 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
   const handleResetCode = () => {
     if (window.confirm('Reset editor to starter template? Your current unsaved changes will be cleared.')) {
       setCode(STARTER_SNIPPETS[0].code);
-      localStorage.removeItem(`skillnova_code_${courseId}_${practicalId}`);
+      setActiveSavedCode(null);
     }
   };
 
   const handleSelectSnippet = (snippetCode: string) => {
     setCode(snippetCode);
+    setActiveSavedCode(null);
   };
 
-  const handleSaveCode = async () => {
-    localStorage.setItem(`skillnova_code_${courseId}_${practicalId}`, code);
-    await dataService.saveStudentCode({
-      student_id: currentUser?.id || '6c1e1aca-b160-42e0-83db-8bc804b6e69b',
-      course_id: courseId,
-      practical_id: practicalId,
-      source_code: code,
-      status: 'saved'
-    });
+  const handleSelectSavedCode = (selectedId: string) => {
+    if (!selectedId) {
+      return;
+    }
+    const found = savedCodes.find((item) => item.id === selectedId);
+    if (found) {
+      setCode(found.code);
+      setActiveSavedCode(found);
+    }
+  };
 
-    setSaveFeedback('Code saved locally & synced to profile in Supabase');
-    setTimeout(() => setSaveFeedback(null), 3000);
+  const handleStartNewProgram = () => {
+    setActiveSavedCode(null);
+    setCode(STARTER_SNIPPETS[0].code);
+  };
+
+  const handleSaveButtonClick = async () => {
+    if (!studentId) {
+      showSaveNotice('error', 'Please log in as a student to save your Python code.');
+      return;
+    }
+
+    // If an existing saved program is currently open, update it directly
+    if (activeSavedCode) {
+      setIsSavingCode(true);
+      const { data, error } = await dataService.updateSavedPythonCode({
+        id: activeSavedCode.id,
+        studentId,
+        code,
+      });
+      setIsSavingCode(false);
+
+      if (error || !data) {
+        showSaveNotice('error', error || 'Failed to update saved code in Supabase.');
+        return;
+      }
+
+      setActiveSavedCode(data);
+      await fetchSavedCodes();
+      showSaveNotice('success', `Updated "${data.title}" in Supabase!`);
+      return;
+    }
+
+    // Otherwise open dialog asking student for a title
+    setTitleInput('');
+    setTitleError(null);
+    setTitleDialogMode('create');
+  };
+
+  const handleOpenRenameDialog = () => {
+    if (!activeSavedCode) return;
+    setTitleInput(activeSavedCode.title);
+    setTitleError(null);
+    setTitleDialogMode('rename');
+  };
+
+  const handleOpenSaveAsNewDialog = () => {
+    setTitleInput(activeSavedCode ? `${activeSavedCode.title} (Copy)` : '');
+    setTitleError(null);
+    setTitleDialogMode('create');
+  };
+
+  const handleConfirmTitleDialog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = titleInput.trim();
+    if (!trimmed) {
+      setTitleError('Please enter a title for your Python program.');
+      return;
+    }
+    if (!studentId) {
+      setTitleError('You must be signed in to save code.');
+      return;
+    }
+
+    setIsSavingCode(true);
+    setTitleError(null);
+
+    if (titleDialogMode === 'rename' && activeSavedCode) {
+      const { data, error } = await dataService.updateSavedPythonCode({
+        id: activeSavedCode.id,
+        studentId,
+        title: trimmed,
+        code,
+      });
+      setIsSavingCode(false);
+
+      if (error || !data) {
+        setTitleError(error || 'Failed to rename saved program.');
+        return;
+      }
+
+      setActiveSavedCode(data);
+      setTitleDialogMode(null);
+      await fetchSavedCodes();
+      showSaveNotice('success', `Saved & renamed program to "${data.title}"!`);
+    } else {
+      const { data, error } = await dataService.createSavedPythonCode({
+        studentId,
+        title: trimmed,
+        code,
+      });
+      setIsSavingCode(false);
+
+      if (error || !data) {
+        setTitleError(error || 'Failed to save program to Supabase.');
+        return;
+      }
+
+      setActiveSavedCode(data);
+      setTitleDialogMode(null);
+      await fetchSavedCodes();
+      showSaveNotice('success', `Saved "${data.title}" to My Saved Codes!`);
+    }
+  };
+
+  const handleConfirmDeleteSavedCode = async () => {
+    if (!activeSavedCode || !studentId) return;
+    const deletedTitle = activeSavedCode.title;
+    setIsDeletingCode(true);
+    const { success, error } = await dataService.deleteSavedPythonCode({
+      id: activeSavedCode.id,
+      studentId,
+    });
+    setIsDeletingCode(false);
+
+    if (!success) {
+      setShowDeleteConfirm(false);
+      showSaveNotice('error', error || 'Failed to delete saved program.');
+      return;
+    }
+
+    setShowDeleteConfirm(false);
+    setActiveSavedCode(null);
+    await fetchSavedCodes();
+    showSaveNotice('success', `Deleted "${deletedTitle}" from My Saved Codes.`);
   };
 
   const handleSubmitPractical = async () => {
+    if (!studentId) {
+      setSubmissionFeedback({ type: 'error', message: 'Please log in as a student to submit a practical.' });
+      setTimeout(() => setSubmissionFeedback(null), 4500);
+      return;
+    }
+    if (!courseId || !UUID_REGEX.test(courseId)) {
+      setSubmissionFeedback({ type: 'error', message: 'Select an enrolled course above before submitting a practical assignment.' });
+      setTimeout(() => setSubmissionFeedback(null), 4500);
+      return;
+    }
     if (window.confirm('Submit this practical assignment for mentor evaluation?')) {
       await dataService.submitStudentPractical({
-        student_id: currentUser?.id || '6c1e1aca-b160-42e0-83db-8bc804b6e69b',
-        student_name: currentUser?.full_name || 'SkillNova Student',
+        student_id: studentId,
+        student_name: currentUser?.full_name || 'Student',
         course_id: courseId,
         course_title: courseTitle,
-        practical_id: practicalId,
+        practical_id: activeSavedCode?.title || practicalId,
         source_code: code,
         status: 'submitted',
         submitted_at: new Date().toISOString()
       });
 
-      setSubmissionFeedback('Practical submitted successfully to your faculty mentor in Supabase!');
+      setSubmissionFeedback({ type: 'success', message: 'Practical submitted successfully to your faculty mentor in Supabase!' });
       setTimeout(() => setSubmissionFeedback(null), 4500);
     }
   };
+
+  const hasUnsavedChanges = activeSavedCode ? code !== activeSavedCode.code : false;
 
   return (
     <div className="space-y-4 animate-fadeIn">
@@ -399,9 +583,70 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
 
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* My Saved Codes Dropdown */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex items-center">
+              <FolderOpen className="w-3.5 h-3.5 text-[#176BFF] absolute left-3 pointer-events-none" />
+              <select
+                aria-label="My Saved Codes"
+                value={activeSavedCode?.id || ''}
+                disabled={isLoadingSavedCodes}
+                onChange={(e) => handleSelectSavedCode(e.target.value)}
+                className="pl-8 pr-3 py-1.5 rounded-xl bg-[#EAF3FF] border border-[#00A3FF]/30 text-xs font-bold text-[#15243B] focus:outline-hidden focus:border-[#176BFF] max-w-[200px] sm:max-w-[240px] truncate cursor-pointer"
+              >
+                <option value="">
+                  {isLoadingSavedCodes
+                    ? 'My Saved Codes (Loading...)'
+                    : `My Saved Codes (${savedCodes.length})`}
+                </option>
+                {savedCodes.length === 0 && !isLoadingSavedCodes && (
+                  <option value="" disabled>
+                    No saved programs yet
+                  </option>
+                )}
+                {savedCodes.map((sc) => (
+                  <option key={sc.id} value={sc.id}>
+                    {sc.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {activeSavedCode && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleOpenRenameDialog}
+                  title={`Rename "${activeSavedCode.title}"`}
+                  className="p-1.5 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-[#176BFF] transition"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  title={`Delete "${activeSavedCode.title}"`}
+                  className="p-1.5 rounded-xl bg-white hover:bg-red-50 border border-[#DFE9F6] hover:border-red-200 text-red-600 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartNewProgram}
+                  title="Start a new unsaved program"
+                  className="p-1.5 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-[#73839B] hover:text-[#15243B] transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+
           {/* Starter Template Selector */}
           <div className="relative">
             <select
+              aria-label="Snippets and Templates"
+              value=""
               onChange={(e) => {
                 const selected = STARTER_SNIPPETS.find(s => s.title === e.target.value);
                 if (selected) handleSelectSnippet(selected.code);
@@ -419,6 +664,7 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
 
           {/* Reset Code */}
           <button
+            type="button"
             onClick={handleResetCode}
             title="Reset code to starter template"
             className="p-2 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-[#73839B] hover:text-[#15243B] transition"
@@ -428,25 +674,46 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
 
           {/* Save Code */}
           <button
-            onClick={handleSaveCode}
-            className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-xs font-bold text-[#15243B] flex items-center gap-1.5 transition shadow-xs"
+            type="button"
+            onClick={handleSaveButtonClick}
+            disabled={isSavingCode}
+            className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-xs font-bold text-[#15243B] flex items-center gap-1.5 transition shadow-xs disabled:opacity-60"
           >
-            <Save className="w-3.5 h-3.5 text-[#176BFF]" />
-            <span>Save</span>
+            {isSavingCode ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#176BFF] animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5 text-[#176BFF]" />
+            )}
+            <span>{activeSavedCode ? 'Update Save' : 'Save'}</span>
           </button>
 
+          {activeSavedCode && (
+            <button
+              type="button"
+              onClick={handleOpenSaveAsNewDialog}
+              title="Save a copy with a new title"
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#F5F9FF] border border-[#DFE9F6] text-xs font-semibold text-[#15243B] transition shadow-xs"
+            >
+              Save As
+            </button>
+          )}
+
           {/* Submit Practical */}
-          <button
-            onClick={handleSubmitPractical}
-            className="px-3.5 py-1.5 rounded-xl bg-[#EAF3FF] hover:bg-[#d8e9ff] border border-[#00A3FF]/30 text-xs font-bold text-[#176BFF] flex items-center gap-1.5 transition shadow-xs"
-          >
-            <Send className="w-3.5 h-3.5 text-[#00A3FF]" />
-            <span>Submit Practical</span>
-          </button>
+          {courseId && UUID_REGEX.test(courseId) && (
+            <button
+              type="button"
+              onClick={handleSubmitPractical}
+              className="px-3.5 py-1.5 rounded-xl bg-[#EAF3FF] hover:bg-[#d8e9ff] border border-[#00A3FF]/30 text-xs font-bold text-[#176BFF] flex items-center gap-1.5 transition shadow-xs"
+            >
+              <Send className="w-3.5 h-3.5 text-[#00A3FF]" />
+              <span>Submit Practical</span>
+            </button>
+          )}
 
           {/* Stop Button */}
           {isRunning && (
             <button
+              type="button"
               onClick={handleStopExecution}
               className="px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-md shadow-red-500/20"
             >
@@ -457,6 +724,7 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
 
           {/* Run Code Primary Button */}
           <button
+            type="button"
             onClick={handleRunCode}
             disabled={isRunning}
             className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#176BFF] to-[#00A3FF] hover:from-[#1358d4] hover:to-[#008fdb] text-white text-xs font-black shadow-md shadow-[#00A3FF]/25 flex items-center gap-2 transition hover:scale-102"
@@ -478,16 +746,36 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
 
       {/* Feedback Messages */}
       {saveFeedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs font-bold text-emerald-700 flex items-center gap-2 animate-fadeIn">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          <span>{saveFeedback}</span>
+        <div
+          className={`p-3 rounded-2xl text-xs font-bold flex items-center gap-2 animate-fadeIn border ${
+            saveFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          {saveFeedback.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+          )}
+          <span>{saveFeedback.message}</span>
         </div>
       )}
 
       {submissionFeedback && (
-        <div className="p-3 bg-[#EAF3FF] border border-[#00A3FF]/30 rounded-2xl text-xs font-bold text-[#176BFF] flex items-center gap-2 animate-fadeIn">
-          <Sparkles className="w-4 h-4 text-[#00D9FF]" />
-          <span>{submissionFeedback}</span>
+        <div
+          className={`p-3 rounded-2xl text-xs font-bold flex items-center gap-2 animate-fadeIn border ${
+            submissionFeedback.type === 'success'
+              ? 'bg-[#EAF3FF] border-[#00A3FF]/30 text-[#176BFF]'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          {submissionFeedback.type === 'success' ? (
+            <Sparkles className="w-4 h-4 text-[#00D9FF] shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+          )}
+          <span>{submissionFeedback.message}</span>
         </div>
       )}
 
@@ -527,11 +815,22 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
         }`}>
           {/* Editor Header Bar */}
           <div className="h-10 bg-[#F5F9FF] border-b border-[#DFE9F6] px-4 flex items-center justify-between text-xs font-bold text-[#73839B]">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#176BFF]" />
-              <span className="text-[#15243B]">main.py</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${hasUnsavedChanges ? 'bg-amber-500' : 'bg-[#176BFF]'}`} />
+              <span className="text-[#15243B] truncate">
+                {activeSavedCode ? activeSavedCode.title : 'main.py'}
+              </span>
+              {activeSavedCode && (
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 ${
+                  hasUnsavedChanges
+                    ? 'bg-amber-100 text-amber-700'
+                    : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  {hasUnsavedChanges ? 'Modified' : 'Saved'}
+                </span>
+              )}
             </div>
-            <span className="text-[10px] font-mono text-[#00A3FF]">Python 3.12</span>
+            <span className="text-[10px] font-mono text-[#00A3FF] shrink-0">Python 3.12</span>
           </div>
 
           {/* Monaco Editor Component */}
@@ -631,6 +930,161 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Save / Rename Program Dialog */}
+      {titleDialogMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingCode) {
+              setTitleDialogMode(null);
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-[#0D1833] rounded-3xl border border-[#DFE9F6] dark:border-white/10 p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#EAF3FF] dark:bg-[#15233A] text-[#176BFF] dark:text-[#00A8FF] flex items-center justify-center">
+                  <Save className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-[#15243B] dark:text-white">
+                    {titleDialogMode === 'rename' ? 'Rename Saved Program' : 'Save Python Program'}
+                  </h3>
+                  <p className="text-[11px] text-[#73839B] dark:text-[#9BAAC5]">
+                    {titleDialogMode === 'rename'
+                      ? 'Update the title for this saved program in Supabase.'
+                      : 'Enter a meaningful title to save this code to your account.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTitleDialogMode(null)}
+                disabled={isSavingCode}
+                className="p-1.5 rounded-xl text-[#73839B] hover:text-[#15243B] dark:hover:text-white transition"
+                aria-label="Close dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmTitleDialog} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-[#15243B] dark:text-[#F4F7FF] block">
+                  Program Title *
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={titleInput}
+                  onChange={(e) => {
+                    setTitleInput(e.target.value);
+                    if (titleError) setTitleError(null);
+                  }}
+                  placeholder="e.g. Variables and Data Types"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#F5F9FF] dark:bg-[#070D1E] border border-[#DFE9F6] dark:border-white/15 text-xs text-[#15243B] dark:text-white focus:outline-hidden focus:border-[#176BFF]"
+                />
+                <p className="text-[10px] text-[#73839B] dark:text-[#9BAAC5]">
+                  Examples: Student Details Program, Number Guessing Game, Python Loops Practice
+                </p>
+              </div>
+
+              {titleError && (
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{titleError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setTitleDialogMode(null)}
+                  disabled={isSavingCode}
+                  className="px-4 py-2 rounded-xl bg-[#F5F9FF] dark:bg-[#15233A] border border-[#DFE9F6] dark:border-white/10 text-xs font-bold text-[#475569] dark:text-[#CBD5E1] transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCode}
+                  className="px-4 py-2 rounded-xl bg-[#176BFF] hover:bg-[#1258d4] text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-[#176BFF]/20 transition disabled:opacity-60"
+                >
+                  {isSavingCode ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{titleDialogMode === 'rename' ? 'Save Name' : 'Save Code'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {showDeleteConfirm && activeSavedCode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isDeletingCode) {
+              setShowDeleteConfirm(false);
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-[#0D1833] rounded-3xl border border-[#DFE9F6] dark:border-white/10 p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-[#15243B] dark:text-white">
+                  Delete Saved Program?
+                </h3>
+                <p className="text-xs text-[#73839B] dark:text-[#9BAAC5] mt-0.5">
+                  Are you sure you want to delete <strong className="text-[#15243B] dark:text-white">"{activeSavedCode.title}"</strong>? This action cannot be undone.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(false)}
+                disabled={isDeletingCode}
+                className="px-4 py-2 rounded-xl bg-[#F5F9FF] dark:bg-[#15233A] border border-[#DFE9F6] dark:border-white/10 text-xs font-bold text-[#475569] dark:text-[#CBD5E1] transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteSavedCode}
+                disabled={isDeletingCode}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-red-600/20 transition disabled:opacity-60"
+              >
+                {isDeletingCode ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Program</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

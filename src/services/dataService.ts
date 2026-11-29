@@ -40,24 +40,11 @@ import type {
   StudentQuizParticipation,
   Project,
   ProjectStatus,
+  StudentSavedCode,
 } from "../types";
 
 import {
-  INITIAL_USERS,
-  INITIAL_COURSES,
-  INITIAL_MODULES,
-  INITIAL_TOPICS,
-  INITIAL_FLASHCARDS,
-  INITIAL_QUIZZES,
-  INITIAL_INTERVIEWS,
-  INITIAL_SATURDAY_SPECIAL,
-  INITIAL_OPPORTUNITIES,
   INITIAL_BLUEPRINTS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_AI_JOBS,
-  INITIAL_DISCUSSIONS,
-  INITIAL_DISCUSSIONS_REPLIES,
-  INITIAL_MENTOR_REQUESTS,
   INITIAL_PROJECTS,
 } from "./mockData";
 
@@ -1217,7 +1204,7 @@ class DataService {
 
   private currentTheme: "light" | "dark" = "light";
 
-  private interviews: InterviewQuestion[] = INITIAL_INTERVIEWS;
+  private interviews: InterviewQuestion[] = [];
 
   private saturdaySpecial: SaturdaySpecial[] = [];
 
@@ -1241,16 +1228,27 @@ class DataService {
 
   private homepageSettings: HomepageSettings = INITIAL_HOMEPAGE_SETTINGS;
 
-  private homepageCourses: HomepageCourse[] = INITIAL_HOMEPAGE_COURSES;
+  private homepageCourses: HomepageCourse[] = [];
 
   private projects: Project[] = INITIAL_PROJECTS;
 
-  private studentAccessRequests: StudentAccessRequest[] =
-    INITIAL_ACCESS_REQUESTS;
+  private studentAccessRequests: StudentAccessRequest[] = [];
 
   private currentUser: User | null = null;
 
   private releaseCheckInterval: any = null;
+
+  private coursesLoading = isLiveSupabaseConfigured;
+
+  private coursesLoaded = !isLiveSupabaseConfigured;
+
+  private coursesError: string | null = null;
+
+  private coursesSyncInFlight: Promise<void> | null = null;
+
+  private xpTableAvailable = false;
+
+  private initialSyncDone = !isLiveSupabaseConfigured;
 
   constructor() {
     this.loadFromStorage();
@@ -1276,7 +1274,7 @@ class DataService {
         if (item) {
           try {
             const parsed = JSON.parse(item);
-            if (Array.isArray(parsed) && parsed.length > 0) {
+            if (Array.isArray(parsed)) {
               return parsed as unknown as T;
             }
             if (parsed && !Array.isArray(parsed)) {
@@ -1291,78 +1289,62 @@ class DataService {
         return initial;
       };
 
-      this.users = getOrInit("users", INITIAL_USERS);
-      if (this.users.length === 0) this.users = INITIAL_USERS;
+      const isLegacyMockId = (id?: string): boolean => {
+        if (!id) return false;
+        return (
+          id.startsWith("course-fs-") ||
+          id.startsWith("course-ai-") ||
+          id.startsWith("course-dsa-") ||
+          id.startsWith("course-devops-") ||
+          id.startsWith("usr-") ||
+          id.startsWith("mod-fs-") ||
+          id.startsWith("mod-ai-") ||
+          id.startsWith("top-fs-") ||
+          id.startsWith("top-ai-") ||
+          id.startsWith("submod-fs-") ||
+          id.startsWith("log-seed-")
+        );
+      };
 
-      this.courses = getOrInit("courses", INITIAL_COURSES);
-      INITIAL_COURSES.forEach(ic => {
-        if (!this.courses.some(c => c.id === ic.id)) {
-          this.courses.push(ic);
-        }
-      });
+      this.users = getOrInit<User[]>("users", []).filter((u) => !isLegacyMockId(u.id));
 
-      this.modules = getOrInit("modules", INITIAL_MODULES);
-      INITIAL_MODULES.forEach(im => {
-        if (!this.modules.some(m => m.id === im.id)) {
-          this.modules.push(im);
-        }
-      });
+      this.courses = getOrInit<Course[]>("courses", []).filter((c) => !isLegacyMockId(c.id));
 
-      this.subModules = getOrInit("subModules", []);
+      this.modules = getOrInit<CourseModule[]>("modules", []).filter((m) => !isLegacyMockId(m.id));
 
-      this.presentations = getOrInit("presentations", []);
+      this.subModules = getOrInit<CourseSubModule[]>("subModules", []).filter((sm) => !isLegacyMockId(sm.id));
 
-      this.slideAllocations = getOrInit(
-        "slideAllocations",
-        [],
+      this.presentations = getOrInit<Presentation[]>("presentations", []);
+
+      this.slideAllocations = getOrInit<PresentationSlideAllocation[]>("slideAllocations", []);
+
+      this.topics = getOrInit<Topic[]>("topics", []).filter((t) => !isLegacyMockId(t.id));
+
+      this.flashcards = getOrInit<Flashcard[]>("flashcards", []);
+
+      this.quizzes = getOrInit<QuizQuestion[]>("quizzes", []);
+
+      this.quizAttempts = getOrInit<QuizAttempt[]>("quizAttempts", []);
+
+      this.quizzesList = getOrInit<Quiz[]>("quizzesList", []);
+
+      this.quizAttemptsList = getOrInit<QuizAttempt[]>("quizAttemptsList", []);
+
+      this.pdfAllocations = getOrInit<PdfPageAllocation[]>("pdfAllocations", []);
+
+      this.roadmapProgress = getOrInit<StudentRoadmapProgress[]>("roadmapProgress", []).filter(
+        (rp) => !isLegacyMockId(rp.student_id) && !isLegacyMockId(rp.course_id),
       );
 
-      this.topics = getOrInit("topics", INITIAL_TOPICS);
-      INITIAL_TOPICS.forEach(it => {
-        if (!this.topics.some(t => t.id === it.id)) {
-          this.topics.push(it);
-        }
-      });
-
-      this.flashcards = getOrInit("flashcards", INITIAL_FLASHCARDS);
-      if (this.flashcards.length === 0) this.flashcards = INITIAL_FLASHCARDS;
-
-      this.quizzes = getOrInit("quizzes", INITIAL_QUIZZES);
-      if (this.quizzes.length === 0) this.quizzes = INITIAL_QUIZZES;
-
-      this.quizAttempts = getOrInit("quizAttempts", []);
-
-      this.quizzesList = getOrInit("quizzesList", []);
-
-      this.quizAttemptsList = getOrInit(
-        "quizAttemptsList",
-        [],
-      );
-
-      this.pdfAllocations = getOrInit(
-        "pdfAllocations",
-        [],
-      );
-
-      this.roadmapProgress = getOrInit(
-        "roadmapProgress",
-        INITIAL_ROADMAP_PROGRESS,
-      );
-
-      this.studentActivities = getOrInit("studentActivities", []);
+      this.studentActivities = getOrInit<StudentActivity[]>("studentActivities", []);
 
       this.currentTheme =
         (localStorage.getItem("skillnova_theme") as "light" | "dark") ||
         "light";
 
-      this.saturdaySpecial = getOrInit(
-        "saturdaySpecial",
-        INITIAL_SATURDAY_SPECIAL,
-      );
-      if (this.saturdaySpecial.length === 0) this.saturdaySpecial = INITIAL_SATURDAY_SPECIAL;
+      this.saturdaySpecial = getOrInit<SaturdaySpecial[]>("saturdaySpecial", []);
 
-      this.opportunities = getOrInit("opportunities", INITIAL_OPPORTUNITIES);
-      if (this.opportunities.length === 0) this.opportunities = INITIAL_OPPORTUNITIES;
+      this.opportunities = getOrInit<Opportunity[]>("opportunities", []);
 
       this.blueprints = getOrInit("blueprints", INITIAL_BLUEPRINTS);
       if (this.blueprints.length === 0) this.blueprints = INITIAL_BLUEPRINTS;
@@ -1385,25 +1367,7 @@ class DataService {
 
       this.codingSubmissions = getOrInit("codingSubmissions", []);
 
-      this.auditLogs = getOrInit("auditLogs", [
-        {
-          id: "log-seed-1",
-
-          action: "release",
-
-          resource_id: "top-101",
-
-          resource_title: "Full Stack Architecture & Microservices Overview",
-
-          course_id: "course-fs-101",
-
-          performed_by: "Lead Instructor",
-
-          timestamp: new Date(Date.now() - 86400000).toISOString(),
-
-          details: "Directly released to cohort feed",
-        },
-      ]);
+      this.auditLogs = getOrInit<AuditLogEntry[]>("auditLogs", []).filter((l) => !isLegacyMockId(l.id));
 
       this.homepageSettings = getOrInit(
         "homepageSettings",
@@ -1502,8 +1466,33 @@ class DataService {
 
   private syncInFlight: Promise<void> | null = null;
 
+  public getCoursesLoadState(): {
+    loading: boolean;
+    loaded: boolean;
+    error: string | null;
+  } {
+    return {
+      loading: this.coursesLoading,
+      loaded: this.coursesLoaded,
+      error: this.coursesError,
+    };
+  }
+
+  public isInitialSyncDone(): boolean {
+    return this.initialSyncDone;
+  }
+
+  public isXpTrackingAvailable(): boolean {
+    return this.xpTableAvailable;
+  }
+
   public async syncAllFromSupabase(force = false): Promise<void> {
-    if (!isLiveSupabaseConfigured) return;
+    if (!isLiveSupabaseConfigured) {
+      this.initialSyncDone = true;
+      this.coursesLoading = false;
+      this.coursesLoaded = true;
+      return;
+    }
 
     if (this.syncInFlight && !force) {
       return this.syncInFlight;
@@ -1541,10 +1530,12 @@ class DataService {
           this.syncAuditLogsFromSupabase(),
         ]);
 
+        this.initialSyncDone = true;
         this.notifySubscribers();
       } catch (err) {
         console.warn("[SkillNova Supabase] syncAllFromSupabase error:", err);
       } finally {
+        this.initialSyncDone = true;
         this.syncInFlight = null;
       }
     })();
@@ -1730,72 +1721,97 @@ class DataService {
     }
   }
 
-  public async syncCoursesFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase.from("courses").select("*");
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const remoteCourses: Course[] = data.map((c: any) => ({
-          id: c.id,
-
-          title: c.title,
-
-          description: c.description || "",
-
-          slug: c.slug || c.title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-
-          category: c.category || "Technology",
-
-          mentor_name: c.mentor_name || "Senior Instructor",
-
-          mentor_email: c.mentor_email || "mentor@skillnova.edu",
-
-          duration_weeks: c.duration_weeks || 12,
-
-          thumbnail:
-            c.thumbnail_url ||
-            c.thumbnail ||
-            "https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=600",
-
-          thumbnail_url: c.thumbnail_url || c.thumbnail,
-
-          roadmap_image_url:
-            c.roadmap_image_url ||
-            "https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=1200",
-
-          enrolled_students_count: 14,
-
-          created_at: c.created_at || new Date().toISOString(),
-
-          updated_at: c.updated_at || new Date().toISOString(),
-
-          is_published: c.is_published !== false,
-
-          curriculum_text: c.curriculum_text,
-
-          course_fee: c.course_fee || "₹14,999",
-
-          timeline:
-            c.timeline || `${c.duration_weeks || 12} Weeks • Live Cohort`,
-        }));
-
-        const mergedCourses = [...remoteCourses];
-        INITIAL_COURSES.forEach(ic => {
-          if (!mergedCourses.some(c => c.id === ic.id)) {
-            mergedCourses.push(ic);
-          }
-        });
-        this.courses = mergedCourses;
-
-        this.saveToStorage("courses", this.courses);
-
-        this.notifySubscribers();
-      }
-    } catch (e) {
-      console.warn("Sync courses error:", e);
+  public async syncCoursesFromSupabase(force = false) {
+    if (!isLiveSupabaseConfigured) {
+      this.coursesLoading = false;
+      this.coursesLoaded = true;
+      return;
     }
+
+    if (this.coursesSyncInFlight && !force) {
+      return this.coursesSyncInFlight;
+    }
+
+    this.coursesLoading = true;
+    this.coursesError = null;
+    this.notifySubscribers();
+
+    this.coursesSyncInFlight = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("courses")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (error) {
+          this.coursesError = error.message || "Failed to fetch courses from database.";
+          this.coursesLoading = false;
+          this.notifySubscribers();
+          return;
+        }
+
+        if (Array.isArray(data)) {
+          const remoteCourses: Course[] = data.map((c: any) => ({
+            id: c.id,
+
+            title: c.title,
+
+            description: c.description || "",
+
+            slug: c.slug || c.title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+
+            category: c.category || "",
+
+            mentor_name: c.mentor_name || "",
+
+            mentor_email: c.mentor_email || "",
+
+            duration_weeks: Number(c.duration_weeks) || 0,
+
+            thumbnail: c.thumbnail_url || c.thumbnail || "",
+
+            thumbnail_url: c.thumbnail_url || c.thumbnail || "",
+
+            roadmap_image_url: c.roadmap_image_url || "",
+
+            enrolled_students_count: 0,
+
+            created_at: c.created_at || new Date().toISOString(),
+
+            updated_at: c.updated_at || new Date().toISOString(),
+
+            is_published: c.is_published !== false,
+
+            curriculum_text: c.curriculum_text || "",
+
+            course_fee: c.course_fee || "",
+
+            timeline: c.timeline || (c.duration_weeks ? `${c.duration_weeks} Weeks` : ""),
+          }));
+
+          this.courses = remoteCourses;
+          this.coursesLoaded = true;
+          this.coursesLoading = false;
+          this.coursesError = null;
+
+          this.saveToStorage("courses", this.courses);
+
+          this.notifySubscribers();
+        } else {
+          this.coursesLoading = false;
+          this.notifySubscribers();
+        }
+      } catch (e: any) {
+        console.warn("Sync courses error:", e);
+        this.coursesError = e?.message || "Failed to fetch courses from database.";
+        this.coursesLoading = false;
+        this.notifySubscribers();
+      } finally {
+        this.coursesSyncInFlight = null;
+      }
+    })();
+
+    return this.coursesSyncInFlight;
   }
 
   public async syncModulesFromSupabase() {
@@ -1820,13 +1836,7 @@ class DataService {
           order_index: m.order_index || 1,
         }));
 
-        const mergedModules: CourseModule[] = [...remoteModules];
-        INITIAL_MODULES.forEach(im => {
-          if (!mergedModules.some(m => m.id === im.id)) {
-            mergedModules.push(im);
-          }
-        });
-        this.modules = mergedModules;
+        this.modules = remoteModules;
 
         this.saveToStorage("modules", this.modules);
 
@@ -1846,7 +1856,7 @@ class DataService {
         .select("*")
         .order("order_index");
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         this.subModules = data.map((sm: any) => ({
           id: sm.id,
 
@@ -1878,7 +1888,7 @@ class DataService {
     try {
       const { data, error } = await supabase.from("presentations").select("*");
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const remotePres: Presentation[] = data.map((p: any) => ({
           id: p.id,
 
@@ -1966,7 +1976,7 @@ class DataService {
     try {
       const { data, error } = await supabase.from("topics").select("*");
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         const remoteTopics: Topic[] = data.map((t: any) => ({
           id: t.id,
 
@@ -1996,6 +2006,8 @@ class DataService {
 
           ppt_url: t.ppt_url,
 
+          resource_type: t.resource_type,
+
           is_published: t.is_published !== false,
 
           release_status: t.release_status || "released",
@@ -2017,27 +2029,10 @@ class DataService {
           created_at: t.created_at || new Date().toISOString(),
         }));
 
-        const mergedTopics = [...remoteTopics];
-        INITIAL_TOPICS.forEach(it => {
-          if (!mergedTopics.some(t => t.id === it.id)) {
-            mergedTopics.push(it);
-          }
-        });
-        this.topics = mergedTopics;
+        this.topics = remoteTopics;
 
         this.saveToStorage("topics", this.topics);
 
-        this.notifySubscribers();
-      } else if (!error && Array.isArray(data) && data.length === 0) {
-        // Supabase topics table is empty; retain initial curriculum topics
-        const mergedTopics = [...this.topics];
-        INITIAL_TOPICS.forEach(it => {
-          if (!mergedTopics.some(t => t.id === it.id)) {
-            mergedTopics.push(it);
-          }
-        });
-        this.topics = mergedTopics;
-        this.saveToStorage("topics", this.topics);
         this.notifySubscribers();
       }
     } catch (e) {
@@ -2284,11 +2279,7 @@ class DataService {
           completed_at: a.completed_at || new Date().toISOString(),
         }));
 
-        const remoteIds = new Set(remoteAttempts.map(r => r.id));
-        this.quizAttemptsList = [
-          ...remoteAttempts,
-          ...this.quizAttemptsList.filter(l => !remoteIds.has(l.id))
-        ];
+        this.quizAttemptsList = remoteAttempts;
 
         this.saveToStorage("quizAttemptsList", this.quizAttemptsList);
 
@@ -2400,7 +2391,16 @@ class DataService {
         .select("*")
         .order("created_at", { ascending: false });
 
-      if (!error && Array.isArray(data)) {
+      if (error) {
+        this.xpTableAvailable = false;
+        this.studentActivities = [];
+        this.saveToStorage("studentActivities", []);
+        this.notifySubscribers();
+        return;
+      }
+
+      if (Array.isArray(data)) {
+        this.xpTableAvailable = true;
         const remoteActivities: StudentActivity[] = data.map((act: any) => ({
           id: act.id,
           student_id: act.student_id,
@@ -2418,6 +2418,7 @@ class DataService {
         this.notifySubscribers();
       }
     } catch (e) {
+      this.xpTableAvailable = false;
       console.warn("Sync student activities note:", e);
     }
   }
@@ -2500,7 +2501,7 @@ class DataService {
         .select("*")
         .order("session_date", { ascending: true });
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         this.saturdaySpecial = data.map((s: any) => ({
           id: s.id,
 
@@ -6509,11 +6510,9 @@ class DataService {
   }
 
   public getQuizAttempts(studentId?: string): QuizAttempt[] {
-    if (studentId) {
-      return this.quizAttempts.filter((a) => a.student_id === studentId);
-    }
-
-    return [...this.quizAttempts];
+    const targetId = studentId || this.currentUser?.id;
+    if (!targetId) return [];
+    return this.getQuizAttemptsForStudent(undefined, targetId);
   }
 
   // --- Saturday Special ---
@@ -7459,25 +7458,27 @@ class DataService {
   public getEnrolledCourses(
     studentId?: string,
   ): (Course & { progressPercentage: number })[] {
-    const targetStudent = studentId
-      ? this.users.find((u) => u.id === studentId)
-      : this.currentUser;
+    const targetId = studentId || this.currentUser?.id;
+    if (!targetId) return [];
 
-    const assignedIds = targetStudent?.assigned_courses || [
-      "course-fs-101",
-      "course-ai-201",
-    ];
+    const targetStudent =
+      this.users.find((u) => u.id === targetId) ||
+      (this.currentUser?.id === targetId ? this.currentUser : undefined);
+
+    const assignedIds =
+      targetStudent?.assigned_courses || targetStudent?.enrolledCourseIds || [];
+
+    if (assignedIds.length === 0) return [];
 
     return this.courses
-
       .filter((c) => assignedIds.includes(c.id))
-
-      .map((c) => ({
-        ...c,
-
-        progressPercentage:
-          c.id === "course-fs-101" ? 68 : c.id === "course-ai-201" ? 42 : 25,
-      }));
+      .map((c) => {
+        const prog = this.getStudentRoadmapProgress(targetId, c.id);
+        return {
+          ...c,
+          progressPercentage: prog.progress_percentage || 0,
+        };
+      });
   }
 
   public getResources(courseId?: string): any[] {
@@ -8301,15 +8302,208 @@ class DataService {
     studentId?: string,
     courseId?: string,
   ): PracticalSubmission[] {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
+    const sId = studentId || this.currentUser?.id;
+    if (!sId) return [];
+    const uuidSId = ensureUuid(sId);
 
-    let list = this.codingSubmissions.filter((s) => s.student_id === sId);
+    let list = this.codingSubmissions.filter(
+      (s) => s.student_id === sId || s.student_id === uuidSId,
+    );
 
     if (courseId) {
       list = list.filter((s) => s.course_id === courseId);
     }
 
     return list;
+  }
+
+  // --- Python Code Lab: Personal Saved Codes (Supabase student_saved_codes) ---
+
+  public async getSavedPythonCodes(
+    studentId: string,
+  ): Promise<{ data: StudentSavedCode[]; error: string | null }> {
+    if (!studentId) {
+      return { data: [], error: "You must be signed in to view saved programs." };
+    }
+    if (!isLiveSupabaseConfigured) {
+      return { data: [], error: "Supabase is not configured." };
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from("student_saved_codes")
+        .select("id, student_id, title, code, created_at, updated_at")
+        .eq("student_id", studentId)
+        .order("updated_at", { ascending: false });
+
+      if (error) {
+        return { data: [], error: error.message };
+      }
+
+      return {
+        data: (data || []).map((row: any) => ({
+          id: row.id,
+          student_id: row.student_id,
+          title: row.title,
+          code: row.code,
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        })),
+        error: null,
+      };
+    } catch (err: any) {
+      return {
+        data: [],
+        error: err?.message || "Failed to load saved Python programs.",
+      };
+    }
+  }
+
+  public async createSavedPythonCode(params: {
+    studentId: string;
+    title: string;
+    code: string;
+  }): Promise<{ data: StudentSavedCode | null; error: string | null }> {
+    const trimmedTitle = params.title.trim();
+    if (!params.studentId) {
+      return { data: null, error: "Authenticated student session required to save code." };
+    }
+    if (!trimmedTitle) {
+      return { data: null, error: "Program title cannot be empty." };
+    }
+    if (!isLiveSupabaseConfigured) {
+      return { data: null, error: "Supabase is not configured." };
+    }
+
+    try {
+      const now = new Date().toISOString();
+      const { data, error } = await supabase
+        .from("student_saved_codes")
+        .insert({
+          student_id: params.studentId,
+          title: trimmedTitle,
+          code: params.code,
+          created_at: now,
+          updated_at: now,
+        })
+        .select("id, student_id, title, code, created_at, updated_at")
+        .single();
+
+      if (error || !data) {
+        return {
+          data: null,
+          error: error?.message || "Unable to save program to database.",
+        };
+      }
+
+      return {
+        data: {
+          id: data.id,
+          student_id: data.student_id,
+          title: data.title,
+          code: data.code,
+          created_at: data.created_at,
+          updated_at: data.updated_at,
+        },
+        error: null,
+      };
+    } catch (err: any) {
+      return {
+        data: null,
+        error: err?.message || "Failed to save Python program.",
+      };
+    }
+  }
+
+  public async updateSavedPythonCode(params: {
+    id: string;
+    studentId: string;
+    title?: string;
+    code: string;
+  }): Promise<{ data: StudentSavedCode | null; error: string | null }> {
+    if (!params.studentId || !params.id) {
+      return { data: null, error: "Invalid program or student session." };
+    }
+    if (params.title !== undefined && !params.title.trim()) {
+      return { data: null, error: "Program title cannot be empty." };
+    }
+    if (!isLiveSupabaseConfigured) {
+      return { data: null, error: "Supabase is not configured." };
+    }
+
+    try {
+      const now = new Date().toISOString();
+      const updatePayload: Record<string, any> = {
+        code: params.code,
+        updated_at: now,
+      };
+      if (params.title !== undefined) {
+        updatePayload.title = params.title.trim();
+      }
+
+      const { data, error } = await supabase
+        .from("student_saved_codes")
+        .update(updatePayload)
+        .eq("id", params.id)
+        .eq("student_id", params.studentId)
+        .select("id, student_id, title, code, created_at, updated_at")
+        .single();
+
+      if (error || !data) {
+        return {
+          data: null,
+          error: error?.message || "Unable to update saved program.",
+        };
+      }
+
+      return {
+        data: {
+          id: data.id,
+          student_id: data.student_id,
+          title: data.title,
+          code: data.code,
+          created_at: data.created_at,
+          updated_at: data.updated_at,
+        },
+        error: null,
+      };
+    } catch (err: any) {
+      return {
+        data: null,
+        error: err?.message || "Failed to update saved Python program.",
+      };
+    }
+  }
+
+  public async deleteSavedPythonCode(params: {
+    id: string;
+    studentId: string;
+  }): Promise<{ success: boolean; error: string | null }> {
+    if (!params.studentId || !params.id) {
+      return { success: false, error: "Invalid program or student session." };
+    }
+    if (!isLiveSupabaseConfigured) {
+      return { success: false, error: "Supabase is not configured." };
+    }
+
+    try {
+      const { error } = await supabase
+        .from("student_saved_codes")
+        .delete()
+        .eq("id", params.id)
+        .eq("student_id", params.studentId);
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      return { success: true, error: null };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || "Failed to delete saved Python program.",
+      };
+    }
   }
 
   // --- Course Curriculum Management (16:9 Animated Student Frame) ---
@@ -8364,31 +8558,7 @@ class DataService {
       return course.curriculum_text;
     }
 
-    // Return structured default curriculum if empty
-
-    return `Module 1: Foundations & Architecture
-
-- Core principles, language dynamics & typing systems
-
-- Modular software design & scalable project structuring
-
-- Development workflows, Git branching & environments
-
-Module 2: Advanced Implementations & Industry Practicals
-
-- Design patterns, state management & data flows
-
-- RESTful APIs, async communication & database integration
-
-- Unit testing, error handling & production resilience
-
-Module 3: Production Deployment & System Leadership
-
-- CI/CD automation, Docker containers & cloud orchestration
-
-- Observability, performance metrics & security hardening
-
-- Capstone build presentation & mentor code certification`;
+    return "";
   }
 
   // --- Homepage Settings Management (Demo Video, WhatsApp, Social Links) ---
@@ -9545,7 +9715,8 @@ Module 3: Production Deployment & System Leadership
     quizId?: string,
     studentId?: string,
   ): QuizAttempt[] {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
+    const sId = studentId || this.currentUser?.id;
+    if (!sId) return [];
     const uuidSId = ensureUuid(sId);
 
     let list = this.quizAttemptsList.filter(
@@ -10039,34 +10210,40 @@ Module 3: Production Deployment & System Leadership
     studentId?: string,
     courseId?: string,
   ): StudentRoadmapProgress {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
+    const sId = studentId || this.currentUser?.id || "";
+    const cId = courseId || "";
 
-    const cId = courseId || this.courses[0]?.id || "course-fs-101";
+    if (!sId || !cId) {
+      return {
+        id: "",
+        student_id: sId,
+        course_id: cId,
+        completed_sub_modules: [],
+        current_stage: "",
+        progress_percentage: 0,
+        updated_at: "",
+      };
+    }
 
-    let record = this.roadmapProgress.find(
-      (rp) => rp.student_id === sId && rp.course_id === cId,
+    const uuidSId = ensureUuid(sId);
+    const uuidCId = ensureUuid(cId);
+
+    const record = this.roadmapProgress.find(
+      (rp) =>
+        (rp.student_id === sId || rp.student_id === uuidSId) &&
+        (rp.course_id === cId || rp.course_id === uuidCId),
     );
 
     if (!record) {
-      record = {
+      return {
         id: `rm-${sId}-${cId}`,
-
         student_id: sId,
-
         course_id: cId,
-
-        completed_sub_modules: ["submod-fs-1-1"],
-
-        current_stage: "submod-fs-1-2",
-
-        progress_percentage: 25,
-
-        updated_at: new Date().toISOString(),
+        completed_sub_modules: [],
+        current_stage: "",
+        progress_percentage: 0,
+        updated_at: "",
       };
-
-      this.roadmapProgress.push(record);
-
-      this.saveToStorage("roadmapProgress", this.roadmapProgress);
     }
 
     return record;
@@ -10077,9 +10254,26 @@ Module 3: Production Deployment & System Leadership
     courseId: string,
     subModuleId: string,
   ): Promise<StudentRoadmapProgress> {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
+    const sId = studentId || this.currentUser?.id || "";
+    if (!sId || !courseId) {
+      return this.getStudentRoadmapProgress(sId, courseId);
+    }
 
-    let record = this.getStudentRoadmapProgress(sId, courseId);
+    const existing = this.roadmapProgress.find(
+      (rp) => rp.student_id === sId && rp.course_id === courseId,
+    );
+    const record: StudentRoadmapProgress = existing || {
+      id: `rm-${sId}-${courseId}`,
+      student_id: sId,
+      course_id: courseId,
+      completed_sub_modules: [],
+      current_stage: "",
+      progress_percentage: 0,
+      updated_at: new Date().toISOString(),
+    };
+    if (!existing) {
+      this.roadmapProgress.push(record);
+    }
 
     if (!record.completed_sub_modules.includes(subModuleId)) {
       record.completed_sub_modules.push(subModuleId);
@@ -10087,7 +10281,7 @@ Module 3: Production Deployment & System Leadership
 
     const subMods = this.getSubModules(undefined, courseId);
 
-    const total = subMods.length || 4;
+    const total = Math.max(1, subMods.length);
 
     const completed = record.completed_sub_modules.length;
 
@@ -10101,7 +10295,7 @@ Module 3: Production Deployment & System Leadership
     // Set next sub_module as current_stage
 
     const nextSub = subMods.find(
-      (sm) => !record!.completed_sub_modules.includes(sm.id),
+      (sm) => !record.completed_sub_modules.includes(sm.id),
     );
 
     if (nextSub) {
@@ -10156,10 +10350,27 @@ Module 3: Production Deployment & System Leadership
     courseId?: string,
     moduleId?: string,
   ): Promise<StudentRoadmapProgress> {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
-    const cId = courseId || this.courses[0]?.id || "course-fs-101";
-    let record = this.getStudentRoadmapProgress(sId, cId);
-    if (!moduleId) return record;
+    const sId = studentId || this.currentUser?.id || "";
+    const cId = courseId || "";
+    if (!sId || !cId || !moduleId) {
+      return this.getStudentRoadmapProgress(sId, cId);
+    }
+
+    const existing = this.roadmapProgress.find(
+      (rp) => rp.student_id === sId && rp.course_id === cId,
+    );
+    const record: StudentRoadmapProgress = existing || {
+      id: `rm-${sId}-${cId}`,
+      student_id: sId,
+      course_id: cId,
+      completed_sub_modules: [],
+      current_stage: "",
+      progress_percentage: 0,
+      updated_at: new Date().toISOString(),
+    };
+    if (!existing) {
+      this.roadmapProgress.push(record);
+    }
 
     const subMods = this.getSubModules(moduleId, cId);
     const targetIds = subMods.length > 0 ? subMods.map((sm) => sm.id) : [moduleId];
@@ -10249,15 +10460,17 @@ Module 3: Production Deployment & System Leadership
       activity_type: activity.activity_type,
       item_id: activity.item_id,
       item_title: activity.item_title,
-      xp_earned: activity.xp_earned || 20,
+      xp_earned: activity.xp_earned ?? 0,
       metadata: activity.metadata || {},
       created_at: new Date().toISOString(),
     };
 
-    this.studentActivities.unshift(newAct);
-    this.saveToStorage("studentActivities", this.studentActivities);
+    if (!isLiveSupabaseConfigured || this.xpTableAvailable) {
+      this.studentActivities.unshift(newAct);
+      this.saveToStorage("studentActivities", this.studentActivities);
+    }
 
-    if (isLiveSupabaseConfigured) {
+    if (isLiveSupabaseConfigured && this.xpTableAvailable) {
       try {
         const studentUid = ensureUuid(newAct.student_id);
         const courseUid = newAct.course_id ? ensureUuid(newAct.course_id) : null;
@@ -10318,7 +10531,8 @@ Module 3: Production Deployment & System Leadership
   }
 
   public getStudentActivities(studentId?: string): StudentActivity[] {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
+    const sId = studentId || this.currentUser?.id;
+    if (!sId) return [];
     const uuidSId = ensureUuid(sId);
     return this.studentActivities.filter(
       (a) => a.student_id === sId || a.student_id === uuidSId
@@ -10326,11 +10540,53 @@ Module 3: Production Deployment & System Leadership
   }
 
   public getStudentAnalytics(studentId?: string): StudentDashboardAnalytics {
-    const sId = studentId || this.currentUser?.id || "usr-student-1";
-    const enrolledCourses = this.getEnrolledCoursesForStudent(sId);
-    const activeCourses = enrolledCourses.length > 0 ? enrolledCourses : this.courses.slice(0, 1);
+    const sId = studentId || this.currentUser?.id || "";
+    const today = new Date();
+    const formatD = (d: Date) => {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    };
 
-    // 1. Modules & Progress Calculation
+    const buildEmptyHeatmap = (): HeatmapDay[] => {
+      const arr: HeatmapDay[] = [];
+      for (let i = 83; i >= 0; i--) {
+        const d = new Date(today);
+        d.setDate(d.getDate() - i);
+        arr.push({
+          date: formatD(d),
+          dayNumber: 84 - i,
+          count: 0,
+          level: 0,
+        });
+      }
+      return arr;
+    };
+
+    if (!sId) {
+      return {
+        overallProgress: 0,
+        currentStreak: 0,
+        longestStreak: 0,
+        activeLearningDays: 0,
+        completedModulesCount: 0,
+        pendingModulesCount: 0,
+        totalModulesCount: 0,
+        completedLessonsCount: 0,
+        averageQuizScore: 0,
+        totalXP: 0,
+        xpAvailable: this.xpTableAvailable,
+        hasXpRecords: false,
+        scholarLevel: "",
+        activityHeatmap: buildEmptyHeatmap(),
+        recentActivities: [],
+      };
+    }
+
+    const activeCourses = this.getEnrolledCoursesForStudent(sId);
+
+    // 1. Modules & Lessons Progress Calculation (strictly from real student_progress)
     let totalModulesCount = 0;
     let completedModulesCount = 0;
     const completedSubModuleIds = new Set<string>();
@@ -10354,8 +10610,9 @@ Module 3: Production Deployment & System Leadership
     });
 
     const pendingModulesCount = Math.max(0, totalModulesCount - completedModulesCount);
+    const completedLessonsCount = completedSubModuleIds.size;
 
-    // 2. Quiz Attempts & Average
+    // 2. Quiz Attempts & Average (strictly from real quiz_attempts)
     const studentQuizzes = this.getQuizAttemptsForStudent(undefined, sId);
     let averageQuizScore = 0;
     if (studentQuizzes.length > 0) {
@@ -10365,17 +10622,26 @@ Module 3: Production Deployment & System Leadership
             ? a.accuracy
             : a.percentage !== undefined && !isNaN(a.percentage)
             ? a.percentage
-            : (a.score / (a.total_marks || a.total_questions || 10)) * 100;
+            : a.total_marks
+            ? (a.score / a.total_marks) * 100
+            : 0;
         return acc + pct;
       }, 0);
       averageQuizScore = Math.round(totalPct / studentQuizzes.length);
     }
 
-    // 3. Overall Content Progress %
-    const totalContentUnits = Math.max(1, totalModulesCount + (studentQuizzes.length > 0 ? studentQuizzes.length : 2));
+    // 3. Overall Content Progress % (strictly from enrolled courses & quizzes; 0 if none)
+    const enrolledCourseIds = new Set(activeCourses.map((c) => c.id));
+    const enrolledQuizzes = this.quizzesList.filter(
+      (q) => !q.course_id || enrolledCourseIds.has(q.course_id),
+    );
+    const totalContentUnits = totalModulesCount + enrolledQuizzes.length;
     const distinctCompletedQuizzes = new Set(studentQuizzes.map((q) => q.quiz_id)).size;
     const completedContentUnits = completedModulesCount + distinctCompletedQuizzes;
-    const overallProgress = Math.min(100, Math.round((completedContentUnits / totalContentUnits) * 100));
+    const overallProgress =
+      totalContentUnits > 0
+        ? Math.min(100, Math.round((completedContentUnits / totalContentUnits) * 100))
+        : 0;
 
     // 4. Activity Dates Map (for Streak, Active Days & Heatmap)
     const activities = this.getStudentActivities(sId);
@@ -10409,14 +10675,6 @@ Module 3: Production Deployment & System Leadership
     const activeLearningDays = dateCountMap.size;
 
     // 5. Streaks (Current & Longest)
-    const today = new Date();
-    const formatD = (d: Date) => {
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, "0");
-      const day = String(d.getDate()).padStart(2, "0");
-      return `${y}-${m}-${day}`;
-    };
-
     const todayStr = formatD(today);
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -10465,26 +10723,21 @@ Module 3: Production Deployment & System Leadership
       }
     }
 
-    // 6. Skill XP Calculation
-    let totalXP = 0;
-    totalXP += completedModulesCount * 100;
-    totalXP += completedSubModuleIds.size * 25;
-    studentQuizzes.forEach((a) => {
-      const acc = a.accuracy ?? 80;
-      totalXP += 50 + Math.round((acc / 100) * 50);
-    });
-    activities.forEach((act) => {
-      totalXP += act.xp_earned || 20;
-    });
-    practicals.forEach(() => {
-      totalXP += 50;
-    });
+    // 6. Skill XP Calculation — strictly from actual Supabase student_activities XP records (zero fabricated defaults)
+    const xpAvailable = this.xpTableAvailable;
+    const totalXP = xpAvailable
+      ? activities.reduce((sum, act) => sum + (Number(act.xp_earned) || 0), 0)
+      : 0;
+    const hasXpRecords = xpAvailable && activities.some((act) => (Number(act.xp_earned) || 0) > 0);
 
-    let scholarLevel = "Level 1 Scholar";
-    if (totalXP >= 4000) scholarLevel = "Level 5 Master Scholar";
-    else if (totalXP >= 2500) scholarLevel = "Level 4 Scholar";
-    else if (totalXP >= 1200) scholarLevel = "Level 3 Scholar";
-    else if (totalXP >= 500) scholarLevel = "Level 2 Scholar";
+    let scholarLevel = "";
+    if (hasXpRecords && totalXP > 0) {
+      if (totalXP >= 4000) scholarLevel = "Level 5 Master Scholar";
+      else if (totalXP >= 2500) scholarLevel = "Level 4 Scholar";
+      else if (totalXP >= 1200) scholarLevel = "Level 3 Scholar";
+      else if (totalXP >= 500) scholarLevel = "Level 2 Scholar";
+      else scholarLevel = "Level 1 Scholar";
+    }
 
     // 7. 84-Day Heatmap (12 Weeks)
     const activityHeatmap: HeatmapDay[] = [];
@@ -10514,8 +10767,11 @@ Module 3: Production Deployment & System Leadership
       completedModulesCount,
       pendingModulesCount,
       totalModulesCount,
+      completedLessonsCount,
       averageQuizScore,
       totalXP,
+      xpAvailable,
+      hasXpRecords,
       scholarLevel,
       activityHeatmap,
       recentActivities: activities.slice(0, 10),

@@ -32,9 +32,9 @@ export const InteractiveDashboardRoadmap: React.FC<InteractiveDashboardRoadmapPr
 
   const completedSet = new Set(roadmapProgress.completed_sub_modules || []);
   const allSubModules = modules.flatMap(m => (m.sub_modules || []).map(sm => ({ ...sm, module_title: m.title })));
-  const totalStages = Math.max(1, allSubModules.length);
+  const totalStages = allSubModules.length;
   const completedCount = allSubModules.filter(sm => completedSet.has(sm.id)).length;
-  const progressPercent = Math.min(100, Math.round((completedCount / totalStages) * 100));
+  const progressPercent = totalStages > 0 ? Math.min(100, Math.round((completedCount / totalStages) * 100)) : (roadmapProgress.progress_percentage || 0);
 
   const handleStageClick = (moduleId: string, subModuleId: string, isLocked: boolean) => {
     if (isLocked) return;
@@ -91,6 +91,11 @@ export const InteractiveDashboardRoadmap: React.FC<InteractiveDashboardRoadmapPr
         </div>
 
         {/* The Visual Journey Path */}
+        {modules.length === 0 ? (
+          <div className="p-6 text-center rounded-2xl bg-[#0E1729] border border-white/5 text-xs text-[#9BAAC2]">
+            No curriculum modules have been published for this course yet.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {modules.map((mod, modIdx) => {
             const modSubMods = mod.sub_modules || [];
@@ -184,6 +189,7 @@ export const InteractiveDashboardRoadmap: React.FC<InteractiveDashboardRoadmapPr
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Full Pan/Zoom Interactive Image Modal */}

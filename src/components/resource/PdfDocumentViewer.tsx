@@ -56,8 +56,9 @@ export const PdfDocumentViewer: React.FC<PdfDocumentViewerProps> = ({
     const timer = window.setTimeout(() => {
       hasRecordedPdfActivity.current = true;
       const currentUser = dataService.getCurrentUser();
+      if (!currentUser?.id) return;
       void dataService.recordStudentActivity({
-        student_id: currentUser?.id || 'usr-student-1',
+        student_id: currentUser.id,
         course_id: allocation?.course_id,
         activity_type: 'pdf_view',
         item_id: allocation?.id || pdfUrl,

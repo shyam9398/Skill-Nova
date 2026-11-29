@@ -32,7 +32,7 @@ import type { Quiz, QuizAttempt, QuizLeaderboardEntry, QuizQuestionItem } from '
 
 export const StudentQuizzesPage: React.FC = () => {
   const { currentUser } = useAuth();
-  const studentId = currentUser?.id || 'usr-student-1';
+  const studentId = currentUser?.id || '';
 
   const [quizzes, setQuizzes] = useState<Quiz[]>(() => dataService.getQuizzesList());
   const [studentAttempts, setStudentAttempts] = useState<QuizAttempt[]>(() => 

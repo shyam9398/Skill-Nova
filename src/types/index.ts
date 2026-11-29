@@ -1119,6 +1119,15 @@ export interface HeatmapDay {
   level: 0 | 1 | 2 | 3;
 }
 
+export interface StudentSavedCode {
+  id: string;
+  student_id: string;
+  title: string;
+  code: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StudentDashboardAnalytics {
   overallProgress: number;
   currentStreak: number;
@@ -1127,8 +1136,11 @@ export interface StudentDashboardAnalytics {
   completedModulesCount: number;
   pendingModulesCount: number;
   totalModulesCount: number;
+  completedLessonsCount: number;
   averageQuizScore: number;
   totalXP: number;
+  xpAvailable: boolean;
+  hasXpRecords: boolean;
   scholarLevel: string;
   activityHeatmap: HeatmapDay[];
   recentActivities: StudentActivity[];

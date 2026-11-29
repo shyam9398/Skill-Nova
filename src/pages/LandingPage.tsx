@@ -19,6 +19,7 @@ import heroImg from '../assets/hero.png';
 export const LandingPage: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const [showAccessModal, setShowAccessModal] = useState(false);
+  const [selectedAccessCourse, setSelectedAccessCourse] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [logoutToast, setLogoutToast] = useState<string | null>(null);
 
@@ -494,7 +495,12 @@ export const LandingPage: React.FC = () => {
       {/* 6. Courses and Curriculum Section (Dynamic Supabase Catalog) */}
       <section id="courses" className="py-20 lg:py-28 bg-white dark:bg-[#050816] border-b border-[#E2E8F0] dark:border-white/10 transition-colors">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <ExperienceSkillNovaSection onOpenAccessRequest={() => setShowAccessModal(true)} />
+          <ExperienceSkillNovaSection
+            onOpenAccessRequest={(courseTitle) => {
+              setSelectedAccessCourse(courseTitle || '');
+              setShowAccessModal(true);
+            }}
+          />
         </div>
       </section>
 
@@ -641,7 +647,11 @@ export const LandingPage: React.FC = () => {
       {/* Student Access Request Modal */}
       <StudentAccessRequestModal
         isOpen={showAccessModal}
-        onClose={() => setShowAccessModal(false)}
+        onClose={() => {
+          setShowAccessModal(false);
+          setSelectedAccessCourse('');
+        }}
+        defaultCourseTitle={selectedAccessCourse}
       />
     </div>
   );

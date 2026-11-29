@@ -1,26 +1,35 @@
-import React, { useState } from 'react';
-import { Terminal, Code2, Sparkles, BookOpen, Layers, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Terminal, Code2, BookOpen, CheckCircle2 } from 'lucide-react';
 import { PythonCodingLab } from '../../components/coding/PythonCodingLab';
+import { useAuth } from '../../context/AuthContext';
 import { dataService } from '../../services/dataService';
+import type { Course } from '../../types';
 
 export const StudentPythonLabPage: React.FC = () => {
-  const user = dataService.getCurrentUser();
-  const enrolledCourses = dataService.getEnrolledCourses(user?.id);
-  const allCourses = dataService.getCourses();
-  
-  // Available courses list for assignment association, defaulting to general lab
-  const availableCourses = enrolledCourses.length > 0 ? enrolledCourses : allCourses;
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(
-    availableCourses[0]?.id || 'skillnova-py-lab'
-  );
+  const { currentUser } = useAuth();
+  const [availableCourses, setAvailableCourses] = useState<Course[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
 
-  const selectedCourse = availableCourses.find(c => c.id === selectedCourseId) || {
-    id: 'skillnova-py-lab',
-    title: 'Python 3 Core & Systems Engineering',
-    course_name: 'Python 3 Core & Systems Engineering'
-  };
+  useEffect(() => {
+    const loadCourses = () => {
+      const enrolled = currentUser ? dataService.getEnrolledCoursesForStudent(currentUser.id) : [];
+      const all = dataService.getCourses().filter((c) => c.is_published);
+      const list = enrolled.length > 0 ? enrolled : all;
+      setAvailableCourses(list);
+      setSelectedCourseId((prev) => {
+        if (prev && list.some((c) => c.id === prev)) return prev;
+        return list[0]?.id || '';
+      });
+    };
 
-  const courseTitle = (selectedCourse as any).title || (selectedCourse as any).course_name || 'SkillNova Python Lab';
+    const unsub = dataService.subscribe(loadCourses);
+    void dataService.syncCoursesFromSupabase();
+    loadCourses();
+    return unsub;
+  }, [currentUser]);
+
+  const selectedCourse = availableCourses.find((c) => c.id === selectedCourseId);
+  const courseTitle = selectedCourse?.title || 'Python 3 Code Lab';
 
   return (
     <div className="space-y-6 animate-fadeIn pb-12">

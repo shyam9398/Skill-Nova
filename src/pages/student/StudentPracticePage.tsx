@@ -34,7 +34,7 @@ export const StudentPracticePage: React.FC = () => {
   const selectedCourse = enrolledCourses.find(c => c.id === selectedCourseId) || enrolledCourses[0];
   const flashcards = dataService.getFlashcards(selectedCourse?.id);
   const quizQuestions = dataService.getQuizQuestions(selectedCourse?.id);
-  const attempts = dataService.getQuizAttempts();
+  const attempts = dataService.getQuizAttempts(user?.id);
 
   return (
     <div className="space-y-8 animate-fadeIn max-w-5xl mx-auto pb-16">

@@ -15,7 +15,7 @@ interface StudentAccessRequestModalProps {
 export const StudentAccessRequestModal: React.FC<StudentAccessRequestModalProps> = ({
   isOpen,
   onClose,
-  defaultCourseTitle = 'Full Stack Web Engineering & Microservices'
+  defaultCourseTitle = ''
 }) => {
   const settings: HomepageSettings = dataService.getHomepageSettings();
 
@@ -23,9 +23,15 @@ export const StudentAccessRequestModal: React.FC<StudentAccessRequestModalProps>
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [college, setCollege] = useState('');
-  const [branch, setBranch] = useState('Computer Science & Engineering');
-  const [yearOfStudy, setYearOfStudy] = useState('3rd Year (Batch 2027)');
+  const [branch, setBranch] = useState('');
+  const [yearOfStudy, setYearOfStudy] = useState('');
   const [targetCourse, setTargetCourse] = useState(defaultCourseTitle);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setTargetCourse(defaultCourseTitle);
+    }
+  }, [isOpen, defaultCourseTitle]);
   const [paymentRef, setPaymentRef] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);

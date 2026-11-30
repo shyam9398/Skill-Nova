@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Users, UserPlus, Search, CheckCircle, XCircle,
-  BookOpen, Key, Phone, AlertCircle, X, Eye, Edit3, Trash2
+  BookOpen, Key, Phone, AlertCircle, X, Eye, EyeOff, Edit3, Trash2, Loader2, Lock
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 import type { User, Course } from '../../types';
@@ -26,10 +26,23 @@ export const StudentManagementPage: React.FC = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState<User | null>(null);
   const [editFullName, setEditFullName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editCollege, setEditCollege] = useState('');
   const [editBranch, setEditBranch] = useState('');
   const [editYearOfStudy, setEditYearOfStudy] = useState('');
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [editConfirmPassword, setEditConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [editErrors, setEditErrors] = useState<{
+    fullName?: string;
+    username?: string;
+    phone?: string;
+    newPassword?: string;
+    confirmPassword?: string;
+    general?: string;
+  }>({});
   const [isUpdatingStudent, setIsUpdatingStudent] = useState(false);
 
   // Delete Modal
@@ -179,43 +192,127 @@ export const StudentManagementPage: React.FC = () => {
   const handleOpenEdit = (student: User) => {
     setEditingStudent(student);
     setEditFullName(student.full_name || '');
+    setEditUsername(student.username || (student.email ? student.email.split('@')[0] : ''));
     setEditPhone(student.phone_number || student.phone || '');
     setEditCollege(student.college || '');
     setEditBranch(student.branch || '');
     setEditYearOfStudy(student.year_of_study || '');
+    setEditNewPassword('');
+    setEditConfirmPassword('');
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setEditErrors({});
     setShowEditModal(true);
+  };
+
+  const handleCloseEdit = () => {
+    if (isUpdatingStudent) return;
+    setShowEditModal(false);
+    setEditNewPassword('');
+    setEditConfirmPassword('');
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setEditErrors({});
   };
 
   const handleUpdateStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingStudent) return;
+    if (!editingStudent || isUpdatingStudent) return;
+
+    const trimmedName = editFullName.trim();
+    const trimmedUsername = editUsername.trim();
+    const trimmedPhone = editPhone.trim();
+
+    const nextErrors: {
+      fullName?: string;
+      username?: string;
+      phone?: string;
+      newPassword?: string;
+      confirmPassword?: string;
+      general?: string;
+    } = {};
+
+    if (!trimmedName) {
+      nextErrors.fullName = 'Full name is required.';
+    }
+
+    if (!trimmedUsername) {
+      nextErrors.username = 'Username is required.';
+    } else if (!/^[a-zA-Z0-9._-]{3,50}$/.test(trimmedUsername)) {
+      nextErrors.username =
+        'Username must be 3-50 characters (letters, numbers, dots, underscores, or hyphens).';
+    } else {
+      const duplicateLocal = students.some(
+        (s) =>
+          s.id !== editingStudent.id &&
+          ((s.username && s.username.toLowerCase() === trimmedUsername.toLowerCase()) ||
+            s.email.toLowerCase() === `${trimmedUsername.toLowerCase()}@student.skillnova.edu`),
+      );
+      if (duplicateLocal) {
+        nextErrors.username = `Username "${trimmedUsername}" is already used by another student.`;
+      }
+    }
+
+    const wantsPasswordReset = editNewPassword.length > 0 || editConfirmPassword.length > 0;
+    if (wantsPasswordReset) {
+      if (editNewPassword.length < 8) {
+        nextErrors.newPassword = 'New password must be at least 8 characters.';
+      }
+      if (editConfirmPassword !== editNewPassword) {
+        nextErrors.confirmPassword = 'Passwords do not match.';
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setEditErrors(nextErrors);
+      return;
+    }
+
+    setEditErrors({});
     setIsUpdatingStudent(true);
+
     try {
       const res = await dataService.updateStudent(editingStudent.id, {
-        full_name: editFullName.trim(),
-        phone_number: editPhone.trim(),
+        full_name: trimmedName,
+        username: trimmedUsername,
+        phone_number: trimmedPhone,
         college: editCollege.trim(),
         branch: editBranch.trim(),
         year_of_study: editYearOfStudy.trim(),
+        ...(editNewPassword.length > 0
+          ? { new_password: editNewPassword, confirm_password: editConfirmPassword }
+          : {}),
       });
+
       if (res.success) {
         setStudents(dataService.getStudents());
+        setEditNewPassword('');
+        setEditConfirmPassword('');
+        setShowNewPassword(false);
+        setShowConfirmPassword(false);
         setShowEditModal(false);
         setActionNotice({
           type: 'success',
-          message: `Student details for ${editFullName.trim()} updated successfully in Supabase.`
+          message: res.passwordUpdated
+            ? 'Student details and password updated successfully.'
+            : `Student details for ${trimmedName} (@${trimmedUsername}) updated successfully in Supabase.`,
         });
-        setTimeout(() => setActionNotice(null), 4000);
+        setTimeout(() => setActionNotice(null), 5000);
       } else {
-        setActionNotice({
-          type: 'error',
-          message: res.error || 'Failed to update student.'
-        });
+        const msg = res.error || 'Failed to update student.';
+        if (res.field === 'username') {
+          setEditErrors({ username: msg });
+        } else if (res.field === 'password') {
+          setEditErrors({ newPassword: msg });
+        } else if (res.field === 'full_name') {
+          setEditErrors({ fullName: msg });
+        } else {
+          setEditErrors({ general: msg });
+        }
       }
     } catch (err: any) {
-      setActionNotice({
-        type: 'error',
-        message: err?.message || 'Error updating student.'
+      setEditErrors({
+        general: err?.message || 'Unexpected error updating student.',
       });
     } finally {
       setIsUpdatingStudent(false);
@@ -388,7 +485,7 @@ export const StudentManagementPage: React.FC = () => {
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-1.5 text-slate-800 dark:text-[#F0F5FF] font-mono">
                           <Phone className="w-3.5 h-3.5 text-[#176BFF] dark:text-[#77B4FF]" />
-                          <span>{student.phone_number || student.phone || '+91 98765 43210'}</span>
+                          <span>{student.phone_number || student.phone || 'N/A'}</span>
                         </div>
                       </td>
 
@@ -405,7 +502,7 @@ export const StudentManagementPage: React.FC = () => {
                               </span>
                             ))
                           ) : (
-                            <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">Default Track (FS-101)</span>
+                            <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">No courses assigned</span>
                           )}
                         </div>
                       </td>
@@ -816,7 +913,7 @@ export const StudentManagementPage: React.FC = () => {
                       </span>
                     ))
                   ) : (
-                    <span className="text-xs text-slate-500 dark:text-[#9BAAC2]">Default Track (FS-101)</span>
+                    <span className="text-xs text-slate-500 dark:text-[#9BAAC2]">No courses assigned</span>
                   )}
                 </div>
               </div>
@@ -844,7 +941,7 @@ export const StudentManagementPage: React.FC = () => {
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto">
           <div className="bg-white dark:bg-[#101A2D] border border-slate-200 dark:border-[#1F2E47] rounded-3xl w-full max-w-lg max-h-[calc(100dvh-2rem)] my-auto flex flex-col shadow-2xl relative animate-scaleUp overflow-hidden">
             {/* Modal Header */}
-            <div className="p-6 pb-4 border-b border-slate-200 dark:border-[#1F2E47] flex items-center justify-between shrink-0">
+            <div className="p-6 pb-4 border-b border-slate-200 dark:border-[#1F2E47] bg-slate-50 dark:bg-[#0E1626] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-600 dark:bg-[#397BFF]/20 dark:text-[#397BFF] flex items-center justify-center border border-sky-200 dark:border-[#397BFF]/30">
                   <Edit3 className="w-5 h-5" />
@@ -857,42 +954,112 @@ export const StudentManagementPage: React.FC = () => {
                 </div>
               </div>
               <button
-                onClick={() => setShowEditModal(false)}
-                className="text-slate-400 hover:text-slate-800 dark:text-[#9BAAC2] dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/5 transition"
+                type="button"
+                onClick={handleCloseEdit}
+                disabled={isUpdatingStudent}
+                aria-label="Close Edit Student Modal"
+                className="text-slate-400 hover:text-slate-800 dark:text-[#9BAAC2] dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/5 transition disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleUpdateStudent} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <form onSubmit={handleUpdateStudent} className="flex flex-col flex-1 min-h-0 overflow-hidden" noValidate>
               <div className="p-6 overflow-y-auto flex-1 space-y-4">
+                {editErrors.general && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{editErrors.general}</span>
+                  </div>
+                )}
+
+                {/* 1. Full Name */}
                 <div>
-                  <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">Full Name</label>
+                  <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">
+                    Full Name <span className="text-[#397BFF]">*</span>
+                  </label>
                   <input
                     type="text"
                     required
+                    disabled={isUpdatingStudent}
                     value={editFullName}
-                    onChange={(e) => setEditFullName(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-[#15233A] border border-slate-300 dark:border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] outline-none focus:border-[#397BFF] transition"
+                    onChange={(e) => {
+                      setEditFullName(e.target.value);
+                      if (editErrors.fullName) setEditErrors((prev) => ({ ...prev, fullName: undefined }));
+                    }}
+                    className={`w-full bg-slate-50 dark:bg-[#15233A] border rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] outline-none transition ${
+                      editErrors.fullName
+                        ? 'border-rose-500 focus:border-rose-500'
+                        : 'border-slate-300 dark:border-[#1F2E47] focus:border-[#397BFF]'
+                    }`}
                   />
+                  {editErrors.fullName && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {editErrors.fullName}
+                    </p>
+                  )}
                 </div>
 
+                {/* 2. Username */}
+                <div>
+                  <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">
+                    Username <span className="text-[#397BFF]">*</span>
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono text-[#176BFF] dark:text-[#77B4FF]">@</span>
+                    <input
+                      type="text"
+                      required
+                      disabled={isUpdatingStudent}
+                      value={editUsername}
+                      onChange={(e) => {
+                        setEditUsername(e.target.value);
+                        if (editErrors.username) setEditErrors((prev) => ({ ...prev, username: undefined }));
+                      }}
+                      placeholder="e.g. rahul.varma"
+                      className={`w-full bg-slate-50 dark:bg-[#15233A] border rounded-xl pl-8 pr-4 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] font-mono outline-none transition ${
+                        editErrors.username
+                          ? 'border-rose-500 focus:border-rose-500'
+                          : 'border-slate-300 dark:border-[#1F2E47] focus:border-[#397BFF]'
+                      }`}
+                    />
+                  </div>
+                  {editErrors.username ? (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {editErrors.username}
+                    </p>
+                  ) : (
+                    <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2] mt-1 block">
+                      Unique student login identifier (3-50 chars, letters, numbers, ., _, -).
+                    </span>
+                  )}
+                </div>
+
+                {/* 3. Phone Number */}
                 <div>
                   <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">Phone Number</label>
-                  <input
-                    type="tel"
-                    required
-                    value={editPhone}
-                    onChange={(e) => setEditPhone(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-[#15233A] border border-slate-300 dark:border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] font-mono outline-none focus:border-[#397BFF] transition"
-                  />
+                  <div className="relative">
+                    <Phone className="w-3.5 h-3.5 text-slate-400 dark:text-[#9BAAC2] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="tel"
+                      disabled={isUpdatingStudent}
+                      value={editPhone}
+                      onChange={(e) => {
+                        setEditPhone(e.target.value);
+                        if (editErrors.phone) setEditErrors((prev) => ({ ...prev, phone: undefined }));
+                      }}
+                      className="w-full bg-slate-50 dark:bg-[#15233A] border border-slate-300 dark:border-[#1F2E47] rounded-xl pl-9 pr-4 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] font-mono outline-none focus:border-[#397BFF] transition"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                {/* 4 & 5. College & Branch */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">College</label>
                     <input
                       type="text"
+                      disabled={isUpdatingStudent}
                       placeholder="e.g. IIT Delhi"
                       value={editCollege}
                       onChange={(e) => setEditCollege(e.target.value)}
@@ -903,6 +1070,7 @@ export const StudentManagementPage: React.FC = () => {
                     <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">Branch</label>
                     <input
                       type="text"
+                      disabled={isUpdatingStudent}
                       placeholder="e.g. CSE"
                       value={editBranch}
                       onChange={(e) => setEditBranch(e.target.value)}
@@ -911,15 +1079,114 @@ export const StudentManagementPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* 6. Year of Study */}
                 <div>
                   <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">Year of Study</label>
                   <input
                     type="text"
+                    disabled={isUpdatingStudent}
                     placeholder="e.g. 3rd Year"
                     value={editYearOfStudy}
                     onChange={(e) => setEditYearOfStudy(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-[#15233A] border border-slate-300 dark:border-[#1F2E47] rounded-xl px-4 py-2 text-xs text-slate-900 dark:text-[#F0F5FF] placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-[#397BFF] transition"
                   />
+                </div>
+
+                {/* 7. Password Reset Section */}
+                <div className="pt-3 border-t border-slate-200 dark:border-[#1F2E47] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#176BFF] dark:text-[#77B4FF]" />
+                      <span>Password Reset</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">
+                      Optional • Leave blank to keep unchanged
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <Key className="w-3.5 h-3.5 text-slate-400 dark:text-[#9BAAC2] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={isUpdatingStudent}
+                        placeholder="Min. 8 characters (leave empty to keep unchanged)"
+                        value={editNewPassword}
+                        onChange={(e) => {
+                          setEditNewPassword(e.target.value);
+                          if (editErrors.newPassword || editErrors.confirmPassword) {
+                            setEditErrors((prev) => ({
+                              ...prev,
+                              newPassword: undefined,
+                              confirmPassword: undefined,
+                            }));
+                          }
+                        }}
+                        className={`w-full bg-slate-50 dark:bg-[#15233A] border rounded-xl pl-9 pr-10 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] outline-none transition placeholder-slate-400 dark:placeholder-slate-500 ${
+                          editErrors.newPassword
+                            ? 'border-rose-500 focus:border-rose-500'
+                            : 'border-slate-300 dark:border-[#1F2E47] focus:border-[#397BFF]'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:text-[#9BAAC2] dark:hover:text-white transition"
+                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                      >
+                        {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {editErrors.newPassword && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                        {editErrors.newPassword}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-slate-800 dark:text-[#F0F5FF] block mb-1">
+                      Confirm New Password
+                    </label>
+                    <div className="relative">
+                      <Key className="w-3.5 h-3.5 text-slate-400 dark:text-[#9BAAC2] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={isUpdatingStudent}
+                        placeholder="Re-enter new password"
+                        value={editConfirmPassword}
+                        onChange={(e) => {
+                          setEditConfirmPassword(e.target.value);
+                          if (editErrors.confirmPassword) {
+                            setEditErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                          }
+                        }}
+                        className={`w-full bg-slate-50 dark:bg-[#15233A] border rounded-xl pl-9 pr-10 py-2.5 text-xs text-slate-900 dark:text-[#F0F5FF] outline-none transition placeholder-slate-400 dark:placeholder-slate-500 ${
+                          editErrors.confirmPassword
+                            ? 'border-rose-500 focus:border-rose-500'
+                            : 'border-slate-300 dark:border-[#1F2E47] focus:border-[#397BFF]'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:text-[#9BAAC2] dark:hover:text-white transition"
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {editErrors.confirmPassword && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                        {editErrors.confirmPassword}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -927,17 +1194,25 @@ export const StudentManagementPage: React.FC = () => {
               <div className="p-4 border-t border-slate-200 dark:border-[#1F2E47] bg-slate-50 dark:bg-[#0E1626] flex items-center justify-end gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowEditModal(false)}
-                  className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-[#9BAAC2] bg-slate-100 dark:bg-[#15233A] hover:bg-slate-200 dark:hover:text-white transition"
+                  onClick={handleCloseEdit}
+                  disabled={isUpdatingStudent}
+                  className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-[#9BAAC2] bg-slate-100 dark:bg-[#15233A] hover:bg-slate-200 dark:hover:text-white transition disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isUpdatingStudent}
-                  className="px-6 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-[#176BFF] to-[#00A3FF] text-white shadow-lg shadow-[#00A3FF]/25 hover:opacity-95 transition disabled:opacity-50"
+                  className="px-6 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-[#176BFF] to-[#00A3FF] text-white shadow-lg shadow-[#00A3FF]/25 hover:opacity-95 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  {isUpdatingStudent ? 'Saving...' : 'Update Student'}
+                  {isUpdatingStudent ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Saving Changes...</span>
+                    </>
+                  ) : (
+                    <span>Save Changes</span>
+                  )}
                 </button>
               </div>
             </form>

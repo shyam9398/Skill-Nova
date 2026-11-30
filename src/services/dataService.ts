@@ -3648,68 +3648,268 @@ class DataService {
 
   public async updateStudent(userId: string, data: {
     full_name?: string;
+    username?: string;
     phone_number?: string;
     college?: string;
     branch?: string;
     year_of_study?: string;
     assigned_courses?: string[];
-  }): Promise<{ success: boolean; error?: string }> {
-    let updatedUser: any = this.users.find(u => u.id === userId) || null;
-    this.users = this.users.map(u => {
-      if (u.id === userId) {
-        updatedUser = {
-          ...u,
-          full_name: data.full_name !== undefined ? data.full_name : u.full_name,
-          phone_number: data.phone_number !== undefined ? data.phone_number : u.phone_number,
-          phone: data.phone_number !== undefined ? data.phone_number : u.phone,
-          college: data.college !== undefined ? data.college : u.college,
-          branch: data.branch !== undefined ? data.branch : u.branch,
-          year_of_study: data.year_of_study !== undefined ? data.year_of_study : u.year_of_study,
-          assigned_courses: data.assigned_courses !== undefined ? data.assigned_courses : u.assigned_courses
+    new_password?: string;
+    confirm_password?: string;
+  }): Promise<{ success: boolean; error?: string; field?: 'username' | 'password' | 'full_name' | 'general'; passwordUpdated?: boolean }> {
+    const existingUser = this.users.find((u) => u.id === userId);
+    const cleanFullName = data.full_name !== undefined ? data.full_name.trim() : existingUser?.full_name || '';
+    const cleanUsername = data.username !== undefined
+      ? data.username.trim()
+      : existingUser?.username || existingUser?.email?.split('@')[0] || '';
+    const cleanPhone = data.phone_number !== undefined ? data.phone_number.trim() : existingUser?.phone_number || '';
+    const hasPasswordReset = typeof data.new_password === 'string' && data.new_password.length > 0;
+
+    if (!cleanFullName) {
+      return { success: false, error: 'Full name is required.', field: 'full_name' };
+    }
+
+    if (data.username !== undefined) {
+      if (!/^[a-zA-Z0-9._-]{3,50}$/.test(cleanUsername)) {
+        return {
+          success: false,
+          error: 'Username must be 3-50 characters and contain only letters, numbers, dots, underscores, or hyphens.',
+          field: 'username',
         };
-        return updatedUser;
+      }
+
+      const localDuplicate = this.users.some(
+        (u) =>
+          u.id !== userId &&
+          ((u.username && u.username.toLowerCase() === cleanUsername.toLowerCase()) ||
+            u.email.toLowerCase() === `${cleanUsername.toLowerCase()}@student.skillnova.edu`),
+      );
+      if (localDuplicate) {
+        return {
+          success: false,
+          error: `Username "${cleanUsername}" is already taken by another account.`,
+          field: 'username',
+        };
+      }
+    }
+
+    if (!hasPasswordReset && typeof data.confirm_password === 'string' && data.confirm_password.length > 0) {
+      return {
+        success: false,
+        error: 'Please enter the new password and confirm it.',
+        field: 'password',
+      };
+    }
+
+    if (hasPasswordReset) {
+      if (data.new_password!.length < 8) {
+        return {
+          success: false,
+          error: 'New password must contain at least 8 characters.',
+          field: 'password',
+        };
+      }
+      if (data.confirm_password !== undefined && data.new_password !== data.confirm_password) {
+        return {
+          success: false,
+          error: 'New password and confirmation do not match.',
+          field: 'password',
+        };
+      }
+    }
+
+    let resolvedEmail = existingUser?.email || '';
+    let confirmedPasswordUpdate = !isLiveSupabaseConfigured && hasPasswordReset;
+
+    if (isLiveSupabaseConfigured) {
+      const studentUid = ensureUuid(userId);
+
+      // Verify uniqueness directly in Supabase profiles before saving
+      if (data.username !== undefined) {
+        const { data: dupRows, error: dupErr } = await supabase
+          .from('profiles')
+          .select('id')
+          .ilike('username', cleanUsername)
+          .neq('id', studentUid)
+          .limit(1);
+
+        if (dupErr) {
+          return { success: false, error: dupErr.message || 'Unable to verify username uniqueness.' };
+        }
+        if (dupRows && dupRows.length > 0) {
+          return {
+            success: false,
+            error: `Username "${cleanUsername}" is already taken by another student.`,
+            field: 'username',
+          };
+        }
+      }
+
+      // Invoke protected server-side Edge Function for synchronized Auth + Profile + Student updates
+      let edgeHandled = false;
+      try {
+        const { data: fnData, error: fnErr } = await supabase.functions.invoke('update-student', {
+          body: {
+            student_user_id: studentUid,
+            full_name: cleanFullName,
+            username: cleanUsername,
+            phone_number: cleanPhone,
+            college: data.college !== undefined ? data.college.trim() : existingUser?.college || '',
+            branch: data.branch !== undefined ? data.branch.trim() : existingUser?.branch || '',
+            year_of_study: data.year_of_study !== undefined ? data.year_of_study.trim() : existingUser?.year_of_study || '',
+            ...(hasPasswordReset ? { new_password: data.new_password, confirm_password: data.confirm_password } : {}),
+          },
+        });
+
+        if (fnErr) {
+          let detailMsg = fnErr.message || 'Failed to update student account.';
+          let statusCode: number | undefined;
+          try {
+            if (fnErr.context) {
+              statusCode = fnErr.context.status;
+              if (typeof fnErr.context.json === 'function') {
+                const errJson = await fnErr.context.json();
+                if (errJson?.message) detailMsg = errJson.message;
+              }
+            }
+          } catch (_) {}
+
+          // Distinguish HTTP 400/401/403/409 validation/auth failures from undeployed/unreachable Edge Function
+          const isAuthOrValidationError =
+            statusCode === 400 || statusCode === 401 || statusCode === 403 || statusCode === 409;
+
+          if (isAuthOrValidationError) {
+            const lowerMsg = detailMsg.toLowerCase();
+            return {
+              success: false,
+              error: detailMsg,
+              field: lowerMsg.includes('username')
+                ? 'username'
+                : lowerMsg.includes('password')
+                  ? 'password'
+                  : 'general',
+            };
+          }
+
+          if (hasPasswordReset) {
+            return {
+              success: false,
+              error:
+                'Unable to reset student password because the update-student Edge Function is unavailable or not deployed.',
+              field: 'password',
+            };
+          }
+        } else if (fnData?.success) {
+          edgeHandled = true;
+          confirmedPasswordUpdate = Boolean(fnData.password_updated ?? hasPasswordReset);
+          if (fnData.user?.email) {
+            resolvedEmail = fnData.user.email;
+          }
+        } else if (fnData && fnData.success === false) {
+          const msg = fnData.message || 'Failed to update student account.';
+          const lowerMsg = msg.toLowerCase();
+          return {
+            success: false,
+            error: msg,
+            field: lowerMsg.includes('username')
+              ? 'username'
+              : lowerMsg.includes('password')
+                ? 'password'
+                : 'general',
+          };
+        }
+      } catch (err: any) {
+        if (hasPasswordReset) {
+          return {
+            success: false,
+            error: err?.message || 'Unable to reach server password-reset service.',
+            field: 'password',
+          };
+        }
+      }
+
+      // Fallback direct RLS update ONLY when no password reset was requested and Edge Function was unreachable
+      if (!edgeHandled) {
+        const profilePayload: Record<string, any> = {
+          full_name: cleanFullName,
+          phone_number: cleanPhone || null,
+          updated_at: new Date().toISOString(),
+        };
+        if (data.username !== undefined) {
+          profilePayload.username = cleanUsername;
+        }
+
+        const { error: profErr } = await supabase
+          .from('profiles')
+          .update(profilePayload)
+          .eq('id', studentUid);
+
+        if (profErr) {
+          return {
+            success: false,
+            error: profErr.message || 'Failed to update student profile in Supabase.',
+            field: profErr.message?.toLowerCase().includes('username') ? 'username' : 'general',
+          };
+        }
+
+        const { error: stuErr } = await supabase
+          .from('students')
+          .update({
+            college: data.college !== undefined ? data.college.trim() : existingUser?.college || '',
+            branch: data.branch !== undefined ? data.branch.trim() : existingUser?.branch || '',
+            year_of_study: data.year_of_study !== undefined ? data.year_of_study.trim() : existingUser?.year_of_study || '',
+          })
+          .eq('user_id', studentUid);
+
+        if (stuErr) {
+          return {
+            success: false,
+            error: stuErr.message || 'Failed to update student academic details.',
+          };
+        }
+      }
+
+      if (data.assigned_courses) {
+        await this.assignStudentCourses(userId, data.assigned_courses);
+      }
+
+      await this.syncUsersFromSupabase();
+    } else {
+      if (existingUser?.email?.toLowerCase().endsWith('@student.skillnova.edu') && data.username !== undefined) {
+        resolvedEmail = `${cleanUsername.toLowerCase()}@student.skillnova.edu`;
+      }
+    }
+
+    this.users = this.users.map((u) => {
+      if (u.id === userId) {
+        return {
+          ...u,
+          full_name: cleanFullName,
+          username: cleanUsername || u.username,
+          email: resolvedEmail || u.email,
+          phone_number: cleanPhone,
+          phone: cleanPhone,
+          college: data.college !== undefined ? data.college.trim() : u.college,
+          branch: data.branch !== undefined ? data.branch.trim() : u.branch,
+          year_of_study: data.year_of_study !== undefined ? data.year_of_study.trim() : u.year_of_study,
+          assigned_courses: data.assigned_courses !== undefined ? data.assigned_courses : u.assigned_courses,
+        };
       }
       return u;
     });
 
     this.saveToStorage('users', this.users);
 
-    if (isLiveSupabaseConfigured) {
-      try {
-        const studentUid = ensureUuid(userId);
-        if (data.full_name || data.phone_number) {
-          await supabase.from('profiles').update({
-            full_name: data.full_name,
-            phone_number: data.phone_number
-          }).eq('id', studentUid);
-        }
-
-        if (data.college || data.branch || data.year_of_study) {
-          await supabase.from('students').update({
-            college: data.college,
-            branch: data.branch,
-            year_of_study: data.year_of_study
-          }).eq('user_id', studentUid);
-        }
-
-        if (data.assigned_courses) {
-          await this.assignStudentCourses(userId, data.assigned_courses);
-        }
-      } catch (err: any) {
-        console.warn('Supabase updateStudent error:', err);
-      }
-    }
-
     void this.recordAuditEvent({
       action: 'edit',
       entity_type: 'student',
       entity_id: userId,
-      details: `Updated student profile details for ${updatedUser?.full_name || userId}`,
-      performed_by: this.currentUser?.email || 'Administrator'
+      details: `Updated student @${cleanUsername || userId} (${cleanFullName})${hasPasswordReset ? ' [password reset]' : ''}`,
+      performed_by: this.currentUser?.email || 'Administrator',
     });
 
     this.notifySubscribers();
-    return { success: true };
+    return { success: true, passwordUpdated: confirmedPasswordUpdate };
   }
 
   public async assignStudentCourses(

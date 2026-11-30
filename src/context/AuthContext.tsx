@@ -658,18 +658,7 @@ export const AuthProvider: React.FC<{
           return { success: true };
         }
 
-        // Check for local development / demo user fallback
-        const mockMatch = dataService.getUsers().find(u => 
-          u.email.toLowerCase() === identifier.toLowerCase() ||
-          u.username?.toLowerCase() === identifier.toLowerCase() ||
-          u.id === identifier
-        );
-        if (mockMatch && (!expectedRole || mockMatch.role === expectedRole)) {
-          setPersistedUser(mockMatch);
-          return { success: true };
-        }
-
-        // Supabase Auth failed (invalid username or password)
+        // Supabase Auth failed (invalid username or password) — never bypass password verification
         void dataService.recordAuditEvent({
           action: 'LOGIN_FAILED',
           entity_type: 'auth',

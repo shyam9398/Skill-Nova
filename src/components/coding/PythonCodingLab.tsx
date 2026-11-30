@@ -3,11 +3,17 @@ import Editor from '@monaco-editor/react';
 import {
   Play, Square, RotateCcw, Trash2, Save, Send, Code2,
   Terminal, Sparkles, CheckCircle2, AlertCircle,
-  Loader2, Edit3, FolderOpen, Plus, X
+  Loader2, Edit3, FolderOpen, Plus, X, Download, ChevronDown,
+  FileCode2, FileText
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { dataService } from '../../services/dataService';
 import type { StudentSavedCode } from '../../types';
+import {
+  buildDownloadFilename,
+  downloadPythonCodeFile,
+  type PythonDownloadExtension
+} from '../../utils/pythonDownload';
 
 interface PythonCodingLabProps {
   courseId: string;
@@ -246,6 +252,10 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
   const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [submissionFeedback, setSubmissionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Download Format Dropdown State
+  const [isDownloadMenuOpen, setIsDownloadMenuOpen] = useState(false);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+
   const workerRef = useRef<Worker | null>(null);
 
   const showSaveNotice = (type: 'success' | 'error', message: string) => {
@@ -276,6 +286,31 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
   useEffect(() => {
     void fetchSavedCodes();
   }, [fetchSavedCodes]);
+
+  // Close Download format menu on outside click or Escape key
+  useEffect(() => {
+    if (!isDownloadMenuOpen) return;
+
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+        setIsDownloadMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDownloadMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDownloadMenuOpen]);
 
   // Initialize Pyodide Web Worker
   useEffect(() => {
@@ -528,6 +563,29 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
     showSaveNotice('success', `Deleted "${deletedTitle}" from My Saved Codes.`);
   };
 
+  const handleToggleDownloadMenu = () => {
+    if (!code || code.trim().length === 0) {
+      setIsDownloadMenuOpen(false);
+      showSaveNotice('error', 'There is no code in the editor to download. Write some Python code first.');
+      return;
+    }
+    setIsDownloadMenuOpen((prev) => !prev);
+  };
+
+  const handleDownloadCode = (extension: PythonDownloadExtension) => {
+    setIsDownloadMenuOpen(false);
+    const result = downloadPythonCodeFile({
+      code,
+      title: activeSavedCode?.title,
+      extension,
+    });
+    if (!result.success || !result.filename) {
+      showSaveNotice('error', result.error || 'Failed to download code file.');
+      return;
+    }
+    showSaveNotice('success', `Downloaded "${result.filename}"`);
+  };
+
   const handleSubmitPractical = async () => {
     if (!studentId) {
       setSubmissionFeedback({ type: 'error', message: 'Please log in as a student to submit a practical.' });
@@ -697,6 +755,64 @@ export const PythonCodingLab: React.FC<PythonCodingLabProps> = ({
               Save As
             </button>
           )}
+
+          {/* Download Code (.py / .txt) */}
+          <div className="relative" ref={downloadMenuRef}>
+            <button
+              type="button"
+              onClick={handleToggleDownloadMenu}
+              title="Download code from editor (.py or .txt)"
+              aria-label="Download code"
+              aria-haspopup="menu"
+              aria-expanded={isDownloadMenuOpen}
+              className="px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#15233A] hover:bg-[#F5F9FF] dark:hover:bg-[#1C2D49] border border-[#DFE9F6] dark:border-white/15 text-xs font-bold text-[#15243B] dark:text-[#F4F7FF] flex items-center gap-1.5 transition shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5 text-[#176BFF] dark:text-[#00D4B8]" />
+              <span>Download</span>
+              <ChevronDown
+                className={`w-3 h-3 text-[#73839B] dark:text-[#9BAAC5] transition-transform ${
+                  isDownloadMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isDownloadMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Choose download file format"
+                className="absolute left-0 sm:right-0 sm:left-auto mt-1.5 w-60 rounded-2xl bg-white dark:bg-[#0D1833] border border-[#DFE9F6] dark:border-white/15 shadow-xl py-1.5 z-40 animate-fadeIn"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleDownloadCode('py')}
+                  className="w-full px-3.5 py-2 text-left text-xs text-[#15243B] dark:text-[#F0F5FF] hover:bg-[#F5F9FF] dark:hover:bg-[#15233A] flex items-center gap-2.5 transition"
+                >
+                  <FileCode2 className="w-4 h-4 text-[#176BFF] dark:text-[#00A8FF] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-bold">Download as Python (.py)</div>
+                    <div className="text-[10px] text-[#73839B] dark:text-[#9BAAC5] font-mono truncate">
+                      {buildDownloadFilename(activeSavedCode?.title, 'py')}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleDownloadCode('txt')}
+                  className="w-full px-3.5 py-2 text-left text-xs text-[#15243B] dark:text-[#F0F5FF] hover:bg-[#F5F9FF] dark:hover:bg-[#15233A] flex items-center gap-2.5 transition"
+                >
+                  <FileText className="w-4 h-4 text-[#00A3FF] dark:text-[#00D4B8] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-bold">Download as Text (.txt)</div>
+                    <div className="text-[10px] text-[#73839B] dark:text-[#9BAAC5] font-mono truncate">
+                      {buildDownloadFilename(activeSavedCode?.title, 'txt')}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Submit Practical */}
           {courseId && UUID_REGEX.test(courseId) && (

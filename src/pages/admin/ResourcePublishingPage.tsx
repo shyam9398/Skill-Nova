@@ -103,7 +103,7 @@ export const ResourcePublishingPage: React.FC = () => {
   const [previewFlipped, setPreviewFlipped] = useState(false);
 
   // Release / Hold Scheduling management in Asia/Kolkata (IST)
-  const [releaseAction, setReleaseAction] = useState<'release' | 'hold'>('release');
+  const [releaseAction, setReleaseAction] = useState<'release' | 'scheduled' | 'hold' | 'draft'>('release');
   const [scheduleDate, setScheduleDate] = useState(new Date().toISOString().split('T')[0]);
   const [scheduleHour, setScheduleHour] = useState('10');
   const [scheduleMinute, setScheduleMinute] = useState('00');
@@ -111,7 +111,7 @@ export const ResourcePublishingPage: React.FC = () => {
   const [selectedTimezone] = useState('Asia/Kolkata');
 
   // Edit Topic Publishing Automation State
-  const [editReleaseAction, setEditReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editReleaseAction, setEditReleaseAction] = useState<'release' | 'scheduled' | 'hold' | 'draft'>('release');
   const [editScheduleDate, setEditScheduleDate] = useState('');
   const [editScheduleHour, setEditScheduleHour] = useState('10');
   const [editScheduleMinute, setEditScheduleMinute] = useState('00');
@@ -152,7 +152,7 @@ export const ResourcePublishingPage: React.FC = () => {
   const [editPresDesc, setEditPresDesc] = useState('');
   const [editPresUrl, setEditPresUrl] = useState('');
   const [editPresTotalSlides, setEditPresTotalSlides] = useState(10);
-  const [editPresReleaseAction, setEditPresReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editPresReleaseAction, setEditPresReleaseAction] = useState<'release' | 'scheduled' | 'hold' | 'draft'>('release');
   const [editPresScheduleDate, setEditPresScheduleDate] = useState('');
   const [editPresScheduleHour, setEditPresScheduleHour] = useState('10');
   const [editPresScheduleMinute, setEditPresScheduleMinute] = useState('00');
@@ -163,7 +163,7 @@ export const ResourcePublishingPage: React.FC = () => {
   const [editLrTitle, setEditLrTitle] = useState('');
   const [editLrUrl, setEditLrUrl] = useState('');
   const [editLrResourceType, setEditLrResourceType] = useState<'notes' | 'pdf' | 'document'>('notes');
-  const [editLrReleaseAction, setEditLrReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editLrReleaseAction, setEditLrReleaseAction] = useState<'release' | 'scheduled' | 'hold' | 'draft'>('release');
   const [editLrScheduleDate, setEditLrScheduleDate] = useState('');
   const [editLrScheduleHour, setEditLrScheduleHour] = useState('10');
   const [editLrScheduleMinute, setEditLrScheduleMinute] = useState('00');
@@ -316,8 +316,63 @@ export const ResourcePublishingPage: React.FC = () => {
       raw: any;
     }> = [];
 
-    // 1. PPT Presentations (public.presentations table)
+    // 1. Learning Resources (public.learning_resources table - Primary Source of Truth for Notes, PPT, Flashcards, Interview)
+    existingLearningResources.forEach(lr => {
+      const cat = dataService.classifyLearningResource(lr);
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      const relSt = (lr.release_status || '').toLowerCase();
+      if (relSt === 'draft') {
+        status = 'draft';
+      } else if (relSt === 'scheduled' || (lr.scheduled_release_at && new Date(lr.scheduled_release_at).getTime() > Date.now() && relSt !== 'released')) {
+        status = 'scheduled';
+      } else if (relSt === 'held' || relSt === 'hold' || relSt === 'on_hold' || relSt === 'pending') {
+        status = 'pending';
+      } else {
+        status = 'published';
+      }
+
+      let displayTitle = lr.title || 'Untitled Resource';
+      let desc = `Resource type: ${lr.resource_type.toUpperCase()}${lr.file_size_bytes ? ` • ${(lr.file_size_bytes / 1024).toFixed(1)} KB` : ''}`;
+      let preview = lr.url || '';
+
+      if (cat === 'flashcards') {
+        const cards = dataService.parseFlashcardsFromResource(lr);
+        desc = `${cards.length} Flashcard${cards.length === 1 ? '' : 's'}`;
+        if (cards.length > 0) preview = cards[0].question;
+      } else if (cat === 'interview') {
+        const questions = dataService.parseInterviewQuestionsFromResource(lr);
+        if (questions.length > 0) {
+          desc = `${questions.length} Interview Question${questions.length === 1 ? '' : 's'}`;
+          preview = questions[0].question;
+        }
+      } else if (cat === 'ppt') {
+        desc = `PPT Presentation Slides`;
+      }
+
+      items.push({
+        id: lr.id,
+        courseId: lr.course_id,
+        moduleId: lr.module_id,
+        title: displayTitle,
+        category: cat,
+        description: desc,
+        urlOrPreview: preview,
+        releaseStatus: status,
+        scheduledAt: lr.scheduled_release_at,
+        createdAt: lr.created_at || lr.published_at,
+        updatedAt: lr.updated_at || lr.created_at || lr.published_at,
+        sourceType: 'learning_resource',
+        raw: lr
+      });
+    });
+
+    const lrIds = new Set(existingLearningResources.map(lr => lr.id));
+    const lrUrls = new Set(existingLearningResources.map(lr => (lr.url || '').toLowerCase()).filter(Boolean));
+
+    // 2. PPT Presentations (public.presentations table - deduplicated against learning_resources)
     existingPresentations.forEach(p => {
+      if (lrIds.has(p.id) || (p.ppt_url && lrUrls.has(p.ppt_url.toLowerCase()))) return;
+
       let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
       if (p.release_status === 'scheduled' || (p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() > Date.now() && !p.is_published)) {
         status = 'scheduled';
@@ -346,41 +401,10 @@ export const ResourcePublishingPage: React.FC = () => {
       });
     });
 
-    // 2. Notes & PDF Documents (public.learning_resources table)
-    existingLearningResources.forEach(lr => {
-      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
-      if (lr.release_status === 'scheduled' || (lr.scheduled_release_at && new Date(lr.scheduled_release_at).getTime() > Date.now() && lr.release_status !== 'released')) {
-        status = 'scheduled';
-      } else if (lr.release_status === 'held' || lr.release_status === 'hold' || lr.release_status === 'on_hold' || lr.release_status === 'pending') {
-        status = 'pending';
-      } else if (lr.release_status === 'draft') {
-        status = 'draft';
-      } else {
-        status = 'published';
-      }
-
-      items.push({
-        id: lr.id,
-        courseId: lr.course_id,
-        moduleId: lr.module_id,
-        title: lr.title || 'Untitled Notes',
-        category: 'notes',
-        description: `Resource type: ${lr.resource_type.toUpperCase()}${lr.file_size_bytes ? ` • ${(lr.file_size_bytes / 1024).toFixed(1)} KB` : ''}`,
-        urlOrPreview: lr.url || '',
-        releaseStatus: status,
-        scheduledAt: lr.scheduled_release_at,
-        createdAt: lr.created_at || lr.published_at,
-        updatedAt: lr.updated_at || lr.created_at || lr.published_at,
-        sourceType: 'learning_resource',
-        raw: lr
-      });
-    });
-
     // 3. Topics (Video and other legacy topic-based resources, avoiding duplicate PPTs/Notes)
     existingResources.forEach(t => {
-      // Skip topic if already present in presentations or learning_resources tables
+      if (lrIds.has(t.id) || (t.ppt_url && lrUrls.has(t.ppt_url.toLowerCase())) || (t.drive_notes_link && lrUrls.has(t.drive_notes_link.toLowerCase()))) return;
       if (t.resource_type === 'ppt' && existingPresentations.some(p => p.id === t.id || (p.ppt_url && t.ppt_url && p.ppt_url === t.ppt_url))) return;
-      if (t.resource_type === 'notes' && existingLearningResources.some(lr => lr.id === t.id || (lr.url && t.drive_notes_link && lr.url === t.drive_notes_link))) return;
 
       let cat: 'ppt' | 'notes' | 'interview' | 'video' = 'notes';
       if (t.resource_type === 'video' || t.recording_link) cat = 'video';
@@ -417,16 +441,19 @@ export const ResourcePublishingPage: React.FC = () => {
       });
     });
 
-    // 4. Flashcards
+    // 4. Flashcards (legacy table deduplicated against learning_resources)
     existingFlashcards.forEach(fc => {
+      if (lrIds.has(fc.id)) return;
+
       let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
-      if (fc.release_status === 'scheduled' || (fc.scheduled_release_at && new Date(fc.scheduled_release_at).getTime() > Date.now() && !fc.is_published)) {
+      const relSt = (fc.release_status || '').toLowerCase();
+      if (relSt === 'scheduled' || (fc.scheduled_release_at && new Date(fc.scheduled_release_at).getTime() > Date.now() && !fc.is_published)) {
         status = 'scheduled';
-      } else if (fc.release_status === 'held' || fc.release_status === 'hold' || fc.release_status === 'pending') {
-        status = 'pending';
-      } else if (fc.release_status === 'draft') {
+      } else if (relSt === 'draft') {
         status = 'draft';
-      } else if (fc.release_status === 'released' || fc.release_status === 'published' || fc.release_status === 'active' || fc.is_published) {
+      } else if (relSt === 'held' || relSt === 'hold' || relSt === 'on_hold' || relSt === 'pending') {
+        status = 'pending';
+      } else {
         status = 'published';
       }
 
@@ -447,16 +474,19 @@ export const ResourcePublishingPage: React.FC = () => {
       });
     });
 
-    // 5. Interview Questions
+    // 5. Interview Questions (legacy table deduplicated against learning_resources)
     existingInterviews.forEach(iq => {
+      if (lrIds.has(iq.id)) return;
+
       let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
-      if (iq.release_status === 'scheduled' || (iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() > Date.now() && !iq.is_published)) {
+      const relSt = (iq.release_status || '').toLowerCase();
+      if (relSt === 'scheduled' || (iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() > Date.now() && !iq.is_published)) {
         status = 'scheduled';
-      } else if (iq.release_status === 'held' || iq.release_status === 'hold' || iq.release_status === 'pending') {
-        status = 'pending';
-      } else if (iq.release_status === 'draft') {
+      } else if (relSt === 'draft') {
         status = 'draft';
-      } else if (iq.release_status === 'released' || iq.release_status === 'published' || iq.release_status === 'active' || iq.is_published !== false) {
+      } else if (relSt === 'held' || relSt === 'hold' || relSt === 'on_hold' || relSt === 'pending') {
+        status = 'pending';
+      } else {
         status = 'published';
       }
 
@@ -510,8 +540,9 @@ export const ResourcePublishingPage: React.FC = () => {
       setEditPresTotalSlides(p.total_slides || 10);
       const isScheduled = p.release_status === 'scheduled';
       const isHeld = p.release_status === 'held' || p.release_status === 'hold' || p.release_status === 'on_hold';
-      const live = p.release_status === 'released' || p.release_status === 'published' || (p.is_published && !isHeld && !isScheduled);
-      setEditPresReleaseAction(live ? 'release' : 'hold');
+      const isDraft = p.release_status === 'draft';
+      const live = p.release_status === 'released' || p.release_status === 'published' || (p.is_published && !isHeld && !isScheduled && !isDraft);
+      setEditPresReleaseAction(live ? 'release' : isScheduled ? 'scheduled' : isDraft ? 'draft' : 'hold');
       if (p.scheduled_release_at) {
         try {
           const istStr = new Date(p.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
@@ -538,10 +569,16 @@ export const ResourcePublishingPage: React.FC = () => {
       setEditLrTitle(lr.title || '');
       setEditLrUrl(lr.url || '');
       setEditLrResourceType((lr.resource_type as any) || 'notes');
-      const isScheduled = lr.release_status === 'scheduled';
-      const isHeld = lr.release_status === 'held' || lr.release_status === 'hold' || lr.release_status === 'on_hold';
-      const live = !isHeld && !isScheduled;
-      setEditLrReleaseAction(live ? 'release' : 'hold');
+      const st = (lr.release_status || '').toLowerCase();
+      if (st === 'draft') {
+        setEditLrReleaseAction('draft');
+      } else if (st === 'scheduled') {
+        setEditLrReleaseAction('scheduled');
+      } else if (st === 'held' || st === 'hold' || st === 'on_hold') {
+        setEditLrReleaseAction('hold');
+      } else {
+        setEditLrReleaseAction('release');
+      }
       if (lr.scheduled_release_at) {
         try {
           const istStr = new Date(lr.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
@@ -697,7 +734,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
   const handleToggleResourceStatus = async (item: typeof allUnifiedResources[0]) => {
     const isLive = item.releaseStatus === 'published';
-    const newStatus = isLive ? 'held' : 'released';
+    const newStatus = isLive ? 'on_hold' : 'released';
     const nowIso = new Date().toISOString();
     try {
       if (item.sourceType === 'presentation') {
@@ -841,7 +878,60 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    // Special case for flashcard creation (Multi-Card Deck)
+    const isReleased = releaseAction === 'release';
+    const isScheduled = releaseAction === 'scheduled';
+    const isHeld = releaseAction === 'hold';
+    const isDraft = releaseAction === 'draft';
+
+    let statusToSave: 'released' | 'scheduled' | 'on_hold' | 'draft' = 'released';
+    if (isScheduled) statusToSave = 'scheduled';
+    else if (isHeld) statusToSave = 'on_hold';
+    else if (isDraft) statusToSave = 'draft';
+    else statusToSave = 'released';
+
+    let scheduledIso: string | undefined = undefined;
+    if (isScheduled) {
+      let hour24 = parseInt(scheduleHour, 10) || 10;
+      if (schedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+      if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+      const hourStr = String(hour24).padStart(2, '0');
+      const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
+      const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+      if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+        setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time in IST.' });
+        return;
+      }
+      scheduledIso = new Date(scheduledMs).toISOString();
+    }
+
+    // Resolve or automatically create valid topics.id UUID to satisfy foreign key constraint
+    let resolvedTopicId: string | undefined = undefined;
+    if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
+      resolvedTopicId = selectedTopicId;
+    } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
+      resolvedTopicId = moduleTopics[0].id;
+    } else {
+      try {
+        const defaultTopic = await dataService.addTopic({
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: topicTitle.trim() || `${selectedModule?.title || 'Curriculum'} Resources`,
+          resource_type: selectedType,
+          is_published: isReleased,
+          release_status: statusToSave === 'released' ? 'published' : statusToSave,
+        });
+        resolvedTopicId = defaultTopic.id;
+      } catch {
+        // Fallback
+      }
+    }
+
+    if (!resolvedTopicId || !dataService.isValidUuid(resolvedTopicId)) {
+      setFeedback({ type: 'error', message: 'A valid Topic is required. Please create or select a topic for this module.' });
+      return;
+    }
+
+    // Special case for flashcard creation (Multi-Card Deck stored in learning_resources)
     if (selectedType === 'flashcards') {
       if (isSubmitting) return;
       const validCards = flashcardItems.filter(f => f.question.trim() && f.answer.trim());
@@ -852,33 +942,38 @@ export const ResourcePublishingPage: React.FC = () => {
 
       setIsSubmitting(true);
       try {
-        const isReleased = releaseAction === 'release';
-        let hour24 = parseInt(scheduleHour, 10) || 10;
-        if (schedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
-        if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
-        const hourStr = String(hour24).padStart(2, '0');
-        const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-        let scheduledIso: string | undefined = undefined;
-        if (!isReleased) {
-          const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
-          if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
-            setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
-            setIsSubmitting(false);
-            return;
-          }
-          scheduledIso = new Date(scheduledMs).toISOString();
-        }
+        const cardTitle = topicTitle.trim()
+          ? (topicTitle.trim().startsWith('[Flashcards]') ? topicTitle.trim() : `[Flashcards] ${topicTitle.trim()}`)
+          : `[Flashcards] Deck (${validCards.length} Cards)`;
 
-        // Resolve valid topics.id UUID if present, otherwise attach directly to module & course
-        let resolvedTopicId: string | undefined = undefined;
-        if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
-          resolvedTopicId = selectedTopicId;
-        } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
-          resolvedTopicId = moduleTopics[0].id;
-        }
+        const payload = {
+          type: 'flashcards',
+          version: 1,
+          title: cardTitle,
+          cards: validCards.map((c, idx) => ({
+            id: c.id || String(idx + 1),
+            question: c.question.trim(),
+            answer: c.answer.trim(),
+            difficulty: c.difficulty || 'medium',
+          })),
+        };
+        const dataUri = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload))}`;
 
-        for (let i = 0; i < validCards.length; i++) {
-          const card = validCards[i];
+        // Primary permanent persistence: public.learning_resources table
+        await dataService.addLearningResource({
+          topic_id: resolvedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: cardTitle,
+          resource_type: 'document',
+          url: dataUri,
+          is_external: false,
+          release_status: statusToSave,
+          scheduled_release_at: scheduledIso,
+        });
+
+        // Also add each card to flashcards table for multi-table synchronization
+        for (const card of validCards) {
           await dataService.addFlashcard({
             course_id: selectedCourseId,
             module_id: selectedModuleId,
@@ -887,17 +982,21 @@ export const ResourcePublishingPage: React.FC = () => {
             answer: card.answer.trim(),
             difficulty: card.difficulty,
             is_published: isReleased,
-            release_status: isReleased ? 'released' : 'scheduled',
-            scheduled_release_at: scheduledIso
+            release_status: statusToSave,
+            scheduled_release_at: scheduledIso,
           });
         }
 
+        await dataService.syncLearningResourcesFromSupabase();
         await dataService.syncFlashcardsFromSupabase(true);
         setFlashcardItems([{ id: '1', question: '', answer: '', difficulty: 'medium' }]);
+        setTopicTitle('');
         loadData();
         setFeedback({
           type: 'success',
-          message: `${validCards.length} Flashcard(s) saved permanently to Supabase!`
+          message: `${validCards.length} Flashcard(s) saved permanently to Supabase in learning_resources! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`,
         });
         setTimeout(() => setFeedback(null), 4000);
       } catch (err: any) {
@@ -908,7 +1007,7 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    // Special case for Structured Interview Q&A (Requirement 6)
+    // Special case for Structured Interview Q&A
     if (selectedType === 'interview' && interviewMode === 'qa') {
       if (isSubmitting) return;
       const validQAs = interviewQAList.filter(q => q.question.trim() && q.answer.trim());
@@ -919,31 +1018,37 @@ export const ResourcePublishingPage: React.FC = () => {
 
       setIsSubmitting(true);
       try {
-        const isReleased = releaseAction === 'release';
-        let hour24 = parseInt(scheduleHour, 10) || 10;
-        if (schedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
-        if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
-        const hourStr = String(hour24).padStart(2, '0');
-        const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-        let scheduledIso: string | undefined = undefined;
-        if (!isReleased) {
-          const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
-          if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
-            setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
-            setIsSubmitting(false);
-            return;
-          }
-          scheduledIso = new Date(scheduledMs).toISOString();
-        }
+        const iqTitle = topicTitle.trim()
+          ? (topicTitle.trim().startsWith('[Interview Q&A]') ? topicTitle.trim() : `[Interview Q&A] ${topicTitle.trim()}`)
+          : `[Interview Q&A] Drill (${validQAs.length} Questions)`;
 
-        // Resolve valid topics.id UUID if present, otherwise attach directly to module & course
-        let resolvedTopicId: string | undefined = undefined;
-        if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
-          resolvedTopicId = selectedTopicId;
-        } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
-          resolvedTopicId = moduleTopics[0].id;
-        }
+        const payload = {
+          type: 'interview_qa',
+          version: 1,
+          title: iqTitle,
+          questions: validQAs.map((q, idx) => ({
+            id: q.id || String(idx + 1),
+            question: q.question.trim(),
+            answer: q.answer.trim(),
+            roleCategory: q.roleCategory || 'Full Stack Engineer',
+          })),
+        };
+        const dataUri = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload))}`;
 
+        // Primary permanent persistence: public.learning_resources table
+        await dataService.addLearningResource({
+          topic_id: resolvedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: iqTitle,
+          resource_type: 'document',
+          url: dataUri,
+          is_external: false,
+          release_status: statusToSave,
+          scheduled_release_at: scheduledIso,
+        });
+
+        // Also add each question to interview_questions table
         for (const item of validQAs) {
           await dataService.addInterviewQuestion(
             resolvedTopicId,
@@ -955,19 +1060,22 @@ export const ResourcePublishingPage: React.FC = () => {
               course_id: selectedCourseId,
               module_id: selectedModuleId,
               is_published: isReleased,
-              release_status: isReleased ? 'released' : 'scheduled',
-              scheduled_release_at: scheduledIso
+              release_status: statusToSave,
+              scheduled_release_at: scheduledIso,
             }
           );
         }
 
+        await dataService.syncLearningResourcesFromSupabase();
         await dataService.syncInterviewQuestionsFromSupabase(true);
         setInterviewQAList([{ id: '1', question: '', answer: '', roleCategory: 'Full Stack Engineer' }]);
+        setTopicTitle('');
         loadData();
         setFeedback({
           type: 'success',
-          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
-            }`
+          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase in learning_resources! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`,
         });
         setTimeout(() => setFeedback(null), 5000);
       } catch (err: any) {
@@ -984,22 +1092,6 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    const isReleased = releaseAction === 'release';
-    let hour24 = parseInt(scheduleHour, 10) || 10;
-    if (schedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
-    if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
-    const hourStr = String(hour24).padStart(2, '0');
-    const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-    let scheduledIso: string | undefined = undefined;
-    if (!isReleased) {
-      const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
-      if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
-        setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
-        return;
-      }
-      scheduledIso = new Date(scheduledMs).toISOString();
-    }
-
     let payload: Partial<Topic> = {
       course_id: selectedCourseId,
       module_id: selectedModuleId,
@@ -1011,7 +1103,7 @@ export const ResourcePublishingPage: React.FC = () => {
       curriculum_name: curriculumName,
       timezone: selectedTimezone,
       is_published: isReleased,
-      release_status: isReleased ? 'published' : 'scheduled',
+      release_status: statusToSave === 'released' ? 'published' : statusToSave,
       release_mode: isReleased ? 'immediate' : 'scheduled',
       scheduled_release_at: scheduledIso,
       released_at: isReleased ? new Date().toISOString() : undefined,
@@ -1034,7 +1126,9 @@ export const ResourcePublishingPage: React.FC = () => {
         loadData();
         setFeedback({
           type: 'success',
-          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`
         });
         setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'ppt') {
@@ -1060,7 +1154,20 @@ export const ResourcePublishingPage: React.FC = () => {
           return;
         }
 
-        const isHeld = releaseAction === 'hold';
+        // Primary persistence: public.learning_resources table with resource_type = 'presentation'
+        await dataService.addLearningResource({
+          topic_id: resolvedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: topicTitle.trim(),
+          resource_type: 'presentation',
+          url: finalPptUrl,
+          is_external: !pptFile,
+          release_status: statusToSave,
+          scheduled_release_at: scheduledIso,
+        });
+
+        // Also add to public.presentations table
         const pres = await dataService.addPresentation({
           course_id: selectedCourseId,
           module_id: selectedModuleId,
@@ -1070,12 +1177,11 @@ export const ResourcePublishingPage: React.FC = () => {
           ppt_url: finalPptUrl,
           original_file_path: originalPath || undefined,
           total_slides: parseInt(pptTotalSlides, 10) || 1,
-          release_status: isHeld ? 'held' : isReleased ? 'released' : 'scheduled',
-          is_published: isReleased && !isHeld,
+          release_status: statusToSave,
+          is_published: isReleased,
           scheduled_release_at: scheduledIso,
         });
 
-        // Also add slide allocation if sub-module is selected
         if (selectedSubModuleId) {
           await dataService.addSlideAllocation({
             presentation_id: pres.id,
@@ -1089,20 +1195,17 @@ export const ResourcePublishingPage: React.FC = () => {
         setPptFile(null);
         setTopicTitle('');
         setTopicDesc('');
+        await dataService.syncLearningResourcesFromSupabase();
         await dataService.syncPresentationsFromSupabase();
         loadData();
         setFeedback({
           type: 'success',
-          message: `Presentation "${pres.title}" saved permanently to Supabase table presentations! Status: ${isHeld ? 'ON HOLD' : isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+          message: `Presentation "${topicTitle.trim()}" saved permanently to Supabase in learning_resources! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`
         });
         setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'notes') {
-        if (!selectedTopicId || !dataService.isValidUuid(selectedTopicId)) {
-          setFeedback({ type: 'error', message: 'A valid Topic is required. Please select an existing topic or create a new topic for this module.' });
-          setIsSubmitting(false);
-          return;
-        }
-
         let finalNotesUrl = notesDocUrl.trim();
         let fileSize: number | undefined = undefined;
         let isExternal = true;
@@ -1127,9 +1230,8 @@ export const ResourcePublishingPage: React.FC = () => {
           return;
         }
 
-        const isHeld = releaseAction === 'hold';
         const savedNote = await dataService.addLearningResource({
-          topic_id: selectedTopicId,
+          topic_id: resolvedTopicId,
           course_id: selectedCourseId,
           module_id: selectedModuleId,
           title: topicTitle.trim(),
@@ -1137,7 +1239,7 @@ export const ResourcePublishingPage: React.FC = () => {
           url: finalNotesUrl,
           is_external: isExternal,
           file_size_bytes: fileSize,
-          release_status: isHeld ? 'held' : isReleased ? 'released' : 'scheduled',
+          release_status: statusToSave,
           scheduled_release_at: scheduledIso,
         });
 
@@ -1149,22 +1251,41 @@ export const ResourcePublishingPage: React.FC = () => {
         loadData();
         setFeedback({
           type: 'success',
-          message: `Notes "${savedNote.title}" saved permanently to Supabase table learning_resources! Status: ${isHeld ? 'ON HOLD' : isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+          message: `Notes "${savedNote.title}" saved permanently to Supabase table learning_resources! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`
         });
         setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'interview') {
+        const iqDocTitle = topicTitle.trim().startsWith('[Interview Doc]') ? topicTitle.trim() : `[Interview Doc] ${topicTitle.trim()}`;
+        const savedIq = await dataService.addLearningResource({
+          topic_id: resolvedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: iqDocTitle,
+          resource_type: 'document',
+          url: interviewDocUrl.trim(),
+          is_external: true,
+          release_status: statusToSave,
+          scheduled_release_at: scheduledIso,
+        });
+
         const resolved = resolveResourceUrl(interviewDocUrl, 'interview');
         payload.drive_notes_link = interviewDocUrl.trim();
         payload.doc_url = resolved.embedUrl || interviewDocUrl.trim();
         payload.pdf_url = interviewDocUrl.trim();
-        const createdTopic = await dataService.addTopic(payload);
+        await dataService.addTopic(payload);
+
         setInterviewDocUrl('');
         setTopicTitle('');
         setTopicDesc('');
+        await dataService.syncLearningResourcesFromSupabase();
         loadData();
         setFeedback({
           type: 'success',
-          message: `Interview resource "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+          message: `Interview resource "${savedIq.title}" saved permanently to Supabase in learning_resources! Status: ${
+            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
+          }`
         });
         setTimeout(() => setFeedback(null), 5000);
       }
@@ -1359,11 +1480,11 @@ export const ResourcePublishingPage: React.FC = () => {
       {/* Exactly the 5 Resource Category Selectors (Part B, Requirement 7 & 8) */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         {[
-          { type: 'video' as const, label: '1. Videos', icon: Video, color: 'text-rose-400', count: existingResources.filter(t => t.resource_type === 'video' || t.resource_type === 'drive_video' || t.recording_url).length },
-          { type: 'ppt' as const, label: '2. PPT Presentations', icon: PresentationIcon, color: 'text-amber-400', count: existingPresentations.length },
-          { type: 'notes' as const, label: '3. Notes & Documents', icon: FileText, color: 'text-blue-400', count: existingLearningResources.length },
-          { type: 'interview' as const, label: '4. Interview Questions', icon: HelpCircle, color: 'text-emerald-400', count: existingInterviews.length },
-          { type: 'flashcards' as const, label: '5. Flashcards', icon: BookOpen, color: 'text-purple-400', count: existingFlashcards.length },
+          { type: 'video' as const, label: '1. Videos', icon: Video, color: 'text-rose-400', count: allUnifiedResources.filter(r => r.category === 'video').length },
+          { type: 'ppt' as const, label: '2. PPT Presentations', icon: PresentationIcon, color: 'text-amber-400', count: allUnifiedResources.filter(r => r.category === 'ppt').length },
+          { type: 'notes' as const, label: '3. Notes & Documents', icon: FileText, color: 'text-blue-400', count: allUnifiedResources.filter(r => r.category === 'notes').length },
+          { type: 'interview' as const, label: '4. Interview Questions', icon: HelpCircle, color: 'text-emerald-400', count: allUnifiedResources.filter(r => r.category === 'interview').length },
+          { type: 'flashcards' as const, label: '5. Flashcards', icon: BookOpen, color: 'text-purple-400', count: allUnifiedResources.filter(r => r.category === 'flashcards').length },
         ].map((item) => {
           const Icon = item.icon;
           const isSelected = selectedType === item.type;
@@ -1574,13 +1695,13 @@ export const ResourcePublishingPage: React.FC = () => {
                     </span>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
-                    Mode: {releaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                    Mode: {releaseAction === 'release' ? 'Immediate' : releaseAction === 'scheduled' ? 'Scheduled (IST)' : releaseAction === 'hold' ? 'On Hold' : 'Draft'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <label
-                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
                       releaseAction === 'release'
                         ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 shadow-md shadow-emerald-500/10'
                         : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
@@ -1598,14 +1719,39 @@ export const ResourcePublishingPage: React.FC = () => {
                         <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
                         RELEASE Immediately
                       </div>
-                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
                         Instantly available to enrolled students.
                       </div>
                     </div>
                   </label>
 
                   <label
-                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'scheduled'
+                        ? 'bg-blue-500/15 border-blue-500/50 text-blue-300 shadow-md shadow-blue-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action_flashcard"
+                      checked={releaseAction === 'scheduled'}
+                      onChange={() => setReleaseAction('scheduled')}
+                      className="mt-0.5 w-4 h-4 text-blue-500 accent-blue-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-blue-400 inline-block"></span>
+                        SCHEDULE Release
+                      </div>
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Auto-release at specified IST time.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
                       releaseAction === 'hold'
                         ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 shadow-md shadow-amber-500/10'
                         : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
@@ -1621,16 +1767,41 @@ export const ResourcePublishingPage: React.FC = () => {
                     <div>
                       <div className="text-xs font-bold text-white flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-amber-400 inline-block"></span>
-                        HOLD / Scheduled Release
+                        PUT ON HOLD
                       </div>
-                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
-                        Hidden until scheduled timestamp arrives.
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Hidden from students until released.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'draft'
+                        ? 'bg-slate-500/15 border-slate-500/50 text-slate-300 shadow-md shadow-slate-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action_flashcard"
+                      checked={releaseAction === 'draft'}
+                      onChange={() => setReleaseAction('draft')}
+                      className="mt-0.5 w-4 h-4 text-slate-400 accent-slate-400 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-slate-400 inline-block"></span>
+                        SAVE AS DRAFT
+                      </div>
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Draft resource, visible only to admins.
                       </div>
                     </div>
                   </label>
                 </div>
 
-                {releaseAction === 'hold' && (
+                {releaseAction === 'scheduled' && (
                   <div className="p-4 bg-[#0A101D] rounded-2xl border border-white/10 space-y-3">
                     <div className="flex items-center justify-between pb-2 border-b border-white/5">
                       <span className="text-xs font-bold text-white flex items-center gap-1.5">
@@ -2197,16 +2368,17 @@ export const ResourcePublishingPage: React.FC = () => {
                     </span>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
-                    Mode: {releaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                    Mode: {releaseAction === 'release' ? 'Immediate' : releaseAction === 'scheduled' ? 'Scheduled (IST)' : releaseAction === 'hold' ? 'On Hold' : 'Draft'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <label
-                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${releaseAction === 'release'
-                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 shadow-md shadow-emerald-500/10'
-                      : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
-                      }`}
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'release'
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 shadow-md shadow-emerald-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
                   >
                     <input
                       type="radio"
@@ -2220,17 +2392,43 @@ export const ResourcePublishingPage: React.FC = () => {
                         <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
                         RELEASE Immediately
                       </div>
-                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
                         Instantly available to enrolled students.
                       </div>
                     </div>
                   </label>
 
                   <label
-                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${releaseAction === 'hold'
-                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 shadow-md shadow-amber-500/10'
-                      : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
-                      }`}
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'scheduled'
+                        ? 'bg-blue-500/15 border-blue-500/50 text-blue-300 shadow-md shadow-blue-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action"
+                      checked={releaseAction === 'scheduled'}
+                      onChange={() => setReleaseAction('scheduled')}
+                      className="mt-0.5 w-4 h-4 text-blue-500 accent-blue-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-blue-400 inline-block"></span>
+                        SCHEDULE Release
+                      </div>
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Auto-release at specified IST time.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'hold'
+                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 shadow-md shadow-amber-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
                   >
                     <input
                       type="radio"
@@ -2242,16 +2440,41 @@ export const ResourcePublishingPage: React.FC = () => {
                     <div>
                       <div className="text-xs font-bold text-white flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-amber-400 inline-block"></span>
-                        HOLD / Scheduled Release
+                        PUT ON HOLD
                       </div>
-                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
-                        Hidden until scheduled timestamp arrives.
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Hidden from students until released.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
+                      releaseAction === 'draft'
+                        ? 'bg-slate-500/15 border-slate-500/50 text-slate-300 shadow-md shadow-slate-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action"
+                      checked={releaseAction === 'draft'}
+                      onChange={() => setReleaseAction('draft')}
+                      className="mt-0.5 w-4 h-4 text-slate-400 accent-slate-400 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-slate-400 inline-block"></span>
+                        SAVE AS DRAFT
+                      </div>
+                      <div className="text-[10px] text-[#9BAAC2] mt-0.5">
+                        Draft resource, visible only to admins.
                       </div>
                     </div>
                   </label>
                 </div>
 
-                {releaseAction === 'hold' && (
+                {releaseAction === 'scheduled' && (
                   <div className="p-4 bg-[#0A101D] rounded-2xl border border-white/10 space-y-3">
                     <div className="flex items-center justify-between pb-2 border-b border-white/5">
                       <span className="text-xs font-bold text-white flex items-center gap-1.5">
@@ -3704,13 +3927,13 @@ export const ResourcePublishingPage: React.FC = () => {
                     RELEASE &amp; PUBLISHING AUTOMATION
                   </span>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/20 text-amber-300 border-amber-500/40">
-                    Mode: {editPresReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                    Mode: {editPresReleaseAction === 'release' ? 'Immediate' : editPresReleaseAction === 'scheduled' ? 'Scheduled (IST)' : editPresReleaseAction === 'hold' ? 'On Hold' : 'Draft'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <label
-                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editPresReleaseAction === 'release'
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editPresReleaseAction === 'release'
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
                       : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
                       }`}
@@ -3720,16 +3943,35 @@ export const ResourcePublishingPage: React.FC = () => {
                       name="edit_pres_release_action"
                       checked={editPresReleaseAction === 'release'}
                       onChange={() => setEditPresReleaseAction('release')}
-                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500"
+                      className="mt-0.5 w-3.5 h-3.5 text-emerald-500 accent-emerald-500"
                     />
                     <div>
                       <div className="text-xs font-bold text-white">RELEASE Immediately</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Instantly available to students</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Instantly available</div>
                     </div>
                   </label>
 
                   <label
-                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editPresReleaseAction === 'hold'
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editPresReleaseAction === 'scheduled'
+                      ? 'bg-blue-500/15 border-blue-500/40 text-blue-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_pres_release_action"
+                      checked={editPresReleaseAction === 'scheduled'}
+                      onChange={() => setEditPresReleaseAction('scheduled')}
+                      className="mt-0.5 w-3.5 h-3.5 text-blue-500 accent-blue-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">SCHEDULE Release</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Auto at IST time</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editPresReleaseAction === 'hold'
                       ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
                       : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
                       }`}
@@ -3739,16 +3981,35 @@ export const ResourcePublishingPage: React.FC = () => {
                       name="edit_pres_release_action"
                       checked={editPresReleaseAction === 'hold'}
                       onChange={() => setEditPresReleaseAction('hold')}
-                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500"
+                      className="mt-0.5 w-3.5 h-3.5 text-amber-500 accent-amber-500"
                     />
                     <div>
-                      <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp</div>
+                      <div className="text-xs font-bold text-white">PUT ON HOLD</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Hidden from students</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editPresReleaseAction === 'draft'
+                      ? 'bg-slate-500/15 border-slate-500/40 text-slate-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_pres_release_action"
+                      checked={editPresReleaseAction === 'draft'}
+                      onChange={() => setEditPresReleaseAction('draft')}
+                      className="mt-0.5 w-3.5 h-3.5 text-slate-400 accent-slate-400"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">SAVE AS DRAFT</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Admin draft only</div>
                     </div>
                   </label>
                 </div>
 
-                {editPresReleaseAction === 'hold' && (
+                {editPresReleaseAction === 'scheduled' && (
                   <div className="p-3 bg-[#0A101D] rounded-xl border border-white/10 space-y-3">
                     <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
                       <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
@@ -3843,8 +4104,12 @@ export const ResourcePublishingPage: React.FC = () => {
                 onClick={async () => {
                   if (!editPresTitle.trim()) return;
                   const isReleased = editPresReleaseAction === 'release';
+                  const isScheduled = editPresReleaseAction === 'scheduled';
+                  const isHeld = editPresReleaseAction === 'hold';
+                  const isDraft = editPresReleaseAction === 'draft';
+
                   let scheduledIso: string | undefined = undefined;
-                  if (!isReleased) {
+                  if (isScheduled) {
                     let hour24 = parseInt(editPresScheduleHour, 10) || 10;
                     if (editPresSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
                     if (editPresSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
@@ -3852,11 +4117,13 @@ export const ResourcePublishingPage: React.FC = () => {
                     const minStr = String(parseInt(editPresScheduleMinute, 10) || 0).padStart(2, '0');
                     const scheduledMs = new Date(`${editPresScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
                     if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
-                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time in IST.' });
                       return;
                     }
                     scheduledIso = new Date(scheduledMs).toISOString();
                   }
+
+                  const newStatus = isReleased ? 'released' : isScheduled ? 'scheduled' : isHeld ? 'on_hold' : 'draft';
 
                   try {
                     await dataService.updatePresentation(editingPresentation.id, {
@@ -3864,19 +4131,34 @@ export const ResourcePublishingPage: React.FC = () => {
                       description: editPresDesc.trim(),
                       ppt_url: editPresUrl.trim(),
                       total_slides: editPresTotalSlides || 1,
-                      release_status: isReleased ? 'released' : 'scheduled',
+                      release_status: newStatus,
                       is_published: isReleased,
-                      scheduled_release_at: scheduledIso,
+                      scheduled_release_at: isScheduled ? scheduledIso : undefined,
                       released_at: isReleased ? (editingPresentation.released_at || new Date().toISOString()) : undefined,
                       published_at: isReleased ? (editingPresentation.published_at || new Date().toISOString()) : undefined,
                     });
+
+                    // Also check if this presentation exists in learning_resources
+                    const matchingLr = existingLearningResources.find(lr => lr.id === editingPresentation.id || (lr.url && editingPresentation.ppt_url && lr.url === editingPresentation.ppt_url));
+                    if (matchingLr) {
+                      await dataService.updateLearningResource(matchingLr.id, {
+                        title: editPresTitle.trim(),
+                        url: editPresUrl.trim(),
+                        release_status: newStatus,
+                        scheduled_release_at: isScheduled ? scheduledIso : undefined,
+                        released_at: isReleased ? (matchingLr.released_at || new Date().toISOString()) : undefined,
+                        published_at: isReleased ? (matchingLr.published_at || new Date().toISOString()) : undefined,
+                      });
+                      await dataService.syncLearningResourcesFromSupabase();
+                    }
+
                     setEditingPresentation(null);
                     await dataService.syncPresentationsFromSupabase();
                     loadData();
                     setFeedback({
                       type: 'success',
                       message: `Presentation "${editPresTitle.trim()}" updated successfully! Mode: ${
-                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editPresScheduleDate} at ${editPresScheduleHour}:${editPresScheduleMinute} ${editPresSchedulePeriod} (IST)`
+                        isReleased ? 'RELEASE Immediately' : isScheduled ? `SCHEDULED for ${editPresScheduleDate} at ${editPresScheduleHour}:${editPresScheduleMinute} ${editPresSchedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
                       }`
                     });
                     setTimeout(() => setFeedback(null), 3500);
@@ -3952,13 +4234,13 @@ export const ResourcePublishingPage: React.FC = () => {
                     RELEASE &amp; PUBLISHING AUTOMATION
                   </span>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-blue-500/20 text-blue-300 border-blue-500/40">
-                    Mode: {editLrReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                    Mode: {editLrReleaseAction === 'release' ? 'Immediate' : editLrReleaseAction === 'scheduled' ? 'Scheduled (IST)' : editLrReleaseAction === 'hold' ? 'On Hold' : 'Draft'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <label
-                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editLrReleaseAction === 'release'
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editLrReleaseAction === 'release'
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
                       : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
                       }`}
@@ -3968,16 +4250,35 @@ export const ResourcePublishingPage: React.FC = () => {
                       name="edit_lr_release_action"
                       checked={editLrReleaseAction === 'release'}
                       onChange={() => setEditLrReleaseAction('release')}
-                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500"
+                      className="mt-0.5 w-3.5 h-3.5 text-emerald-500 accent-emerald-500"
                     />
                     <div>
                       <div className="text-xs font-bold text-white">RELEASE Immediately</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Instantly available to students</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Instantly available</div>
                     </div>
                   </label>
 
                   <label
-                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editLrReleaseAction === 'hold'
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editLrReleaseAction === 'scheduled'
+                      ? 'bg-blue-500/15 border-blue-500/40 text-blue-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_lr_release_action"
+                      checked={editLrReleaseAction === 'scheduled'}
+                      onChange={() => setEditLrReleaseAction('scheduled')}
+                      className="mt-0.5 w-3.5 h-3.5 text-blue-500 accent-blue-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">SCHEDULE Release</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Auto at IST time</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editLrReleaseAction === 'hold'
                       ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
                       : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
                       }`}
@@ -3987,16 +4288,35 @@ export const ResourcePublishingPage: React.FC = () => {
                       name="edit_lr_release_action"
                       checked={editLrReleaseAction === 'hold'}
                       onChange={() => setEditLrReleaseAction('hold')}
-                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500"
+                      className="mt-0.5 w-3.5 h-3.5 text-amber-500 accent-amber-500"
                     />
                     <div>
-                      <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp</div>
+                      <div className="text-xs font-bold text-white">PUT ON HOLD</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Hidden from students</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer transition ${editLrReleaseAction === 'draft'
+                      ? 'bg-slate-500/15 border-slate-500/40 text-slate-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_lr_release_action"
+                      checked={editLrReleaseAction === 'draft'}
+                      onChange={() => setEditLrReleaseAction('draft')}
+                      className="mt-0.5 w-3.5 h-3.5 text-slate-400 accent-slate-400"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">SAVE AS DRAFT</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Admin draft only</div>
                     </div>
                   </label>
                 </div>
 
-                {editLrReleaseAction === 'hold' && (
+                {editLrReleaseAction === 'scheduled' && (
                   <div className="p-3 bg-[#0A101D] rounded-xl border border-white/10 space-y-3">
                     <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
                       <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
@@ -4091,8 +4411,12 @@ export const ResourcePublishingPage: React.FC = () => {
                 onClick={async () => {
                   if (!editLrTitle.trim()) return;
                   const isReleased = editLrReleaseAction === 'release';
+                  const isScheduled = editLrReleaseAction === 'scheduled';
+                  const isHeld = editLrReleaseAction === 'hold';
+                  const isDraft = editLrReleaseAction === 'draft';
+
                   let scheduledIso: string | undefined = undefined;
-                  if (!isReleased) {
+                  if (isScheduled) {
                     let hour24 = parseInt(editLrScheduleHour, 10) || 10;
                     if (editLrSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
                     if (editLrSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
@@ -4100,19 +4424,21 @@ export const ResourcePublishingPage: React.FC = () => {
                     const minStr = String(parseInt(editLrScheduleMinute, 10) || 0).padStart(2, '0');
                     const scheduledMs = new Date(`${editLrScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
                     if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
-                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time in IST.' });
                       return;
                     }
                     scheduledIso = new Date(scheduledMs).toISOString();
                   }
+
+                  const newStatus = isReleased ? 'released' : isScheduled ? 'scheduled' : isHeld ? 'on_hold' : 'draft';
 
                   try {
                     await dataService.updateLearningResource(editingLearningResource.id, {
                       title: editLrTitle.trim(),
                       url: editLrUrl.trim(),
                       resource_type: editLrResourceType,
-                      release_status: isReleased ? 'released' : 'scheduled',
-                      scheduled_release_at: scheduledIso,
+                      release_status: newStatus,
+                      scheduled_release_at: isScheduled ? scheduledIso : undefined,
                       released_at: isReleased ? (editingLearningResource.released_at || new Date().toISOString()) : undefined,
                       published_at: isReleased ? (editingLearningResource.published_at || new Date().toISOString()) : undefined,
                     });
@@ -4121,13 +4447,13 @@ export const ResourcePublishingPage: React.FC = () => {
                     loadData();
                     setFeedback({
                       type: 'success',
-                      message: `Notes resource "${editLrTitle.trim()}" updated successfully! Mode: ${
-                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editLrScheduleDate} at ${editLrScheduleHour}:${editLrScheduleMinute} ${editLrSchedulePeriod} (IST)`
+                      message: `Resource "${editLrTitle.trim()}" updated successfully! Mode: ${
+                        isReleased ? 'RELEASE Immediately' : isScheduled ? `SCHEDULED for ${editLrScheduleDate} at ${editLrScheduleHour}:${editLrScheduleMinute} ${editLrSchedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
                       }`
                     });
                     setTimeout(() => setFeedback(null), 3500);
                   } catch (err: any) {
-                    setFeedback({ type: 'error', message: err?.message || 'Failed to update notes resource.' });
+                    setFeedback({ type: 'error', message: err?.message || 'Failed to update resource.' });
                   }
                 }}
                 className="px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-500"

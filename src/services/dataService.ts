@@ -5999,7 +5999,110 @@ class DataService {
 
   // --- Notes & Learning Resources (public.learning_resources) ---
 
-  public getLearningResources(courseId?: string, moduleId?: string): DbLearningResource[] {
+  public classifyLearningResource(r: DbLearningResource): 'ppt' | 'notes' | 'interview' | 'flashcards' {
+    const rt = (r.resource_type || '').toLowerCase();
+    const title = (r.title || '').trim();
+    const url = (r.url || '').trim();
+
+    if (rt === 'presentation' || rt === 'ppt') {
+      return 'ppt';
+    }
+    if (rt === 'notes' || rt === 'pdf') {
+      return 'notes';
+    }
+    if (rt === 'document' || rt === 'doc') {
+      if (
+        title.startsWith('[Flashcards]') ||
+        title.startsWith('Flashcards:') ||
+        title.toLowerCase().includes('flashcard') ||
+        url.startsWith('flashcard://') ||
+        url.includes('"type":"flashcards"') ||
+        url.includes('%22type%22%3A%22flashcards%22')
+      ) {
+        return 'flashcards';
+      }
+      if (
+        title.startsWith('[Interview') ||
+        title.startsWith('Interview:') ||
+        title.toLowerCase().includes('interview') ||
+        url.startsWith('interview://') ||
+        url.includes('"type":"interview_qa"') ||
+        url.includes('%22type%22%3A%22interview_qa%22')
+      ) {
+        return 'interview';
+      }
+      return 'notes';
+    }
+    return 'notes';
+  }
+
+  public parseFlashcardsFromResource(r: DbLearningResource): Array<{ id: string; question: string; answer: string; difficulty: 'easy' | 'medium' | 'hard' }> {
+    if (!r.url) return [];
+    try {
+      let rawJson = '';
+      if (r.url.startsWith('data:application/json')) {
+        const commaIdx = r.url.indexOf(',');
+        rawJson = decodeURIComponent(r.url.slice(commaIdx + 1));
+      } else if (r.url.startsWith('{') || r.url.startsWith('[')) {
+        rawJson = r.url;
+      }
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        const cards = Array.isArray(parsed) ? parsed : (parsed.cards || []);
+        return cards.map((c: any, idx: number) => ({
+          id: c.id || `${r.id}-fc-${idx}`,
+          question: c.question || '',
+          answer: c.answer || '',
+          difficulty: c.difficulty || 'medium',
+        }));
+      }
+    } catch {
+      // ignore JSON parse errors
+    }
+    return [
+      {
+        id: r.id,
+        question: r.title.replace(/^\[Flashcards\]\s*/, ''),
+        answer: 'Flashcard study material',
+        difficulty: 'medium',
+      }
+    ];
+  }
+
+  public parseInterviewQuestionsFromResource(r: DbLearningResource): Array<{ id: string; question: string; model_answer: string; role_category: string }> {
+    if (!r.url) return [];
+    try {
+      let rawJson = '';
+      if (r.url.startsWith('data:application/json')) {
+        const commaIdx = r.url.indexOf(',');
+        rawJson = decodeURIComponent(r.url.slice(commaIdx + 1));
+      } else if (r.url.startsWith('{') || r.url.startsWith('[')) {
+        rawJson = r.url;
+      }
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        const questions = Array.isArray(parsed) ? parsed : (parsed.questions || []);
+        return questions.map((q: any, idx: number) => ({
+          id: q.id || `${r.id}-iq-${idx}`,
+          question: q.question || '',
+          model_answer: q.model_answer || q.answer || '',
+          role_category: q.role_category || 'Full Stack Engineer',
+        }));
+      }
+    } catch {
+      // ignore JSON parse errors
+    }
+    return [
+      {
+        id: r.id,
+        question: r.title.replace(/^\[Interview Q&A\]\s*/, '').replace(/^\[Interview Doc\]\s*/, ''),
+        model_answer: r.url,
+        role_category: 'Technical Interview',
+      }
+    ];
+  }
+
+  public getLearningResources(courseId?: string, moduleId?: string, topicId?: string): DbLearningResource[] {
     const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
     const nowMs = Date.now();
     let list = this.learningResources;
@@ -6014,21 +6117,25 @@ class DataService {
         return Boolean(topic && topic.module_id === moduleId);
       });
     }
+    if (topicId) {
+      list = list.filter((r) => r.topic_id === topicId);
+    }
 
     if (!isStaff) {
       list = list.filter((r) => {
-        if (r.release_status === "held" || r.release_status === "hold" || r.release_status === "on_hold") return false;
-        if (r.release_status === "scheduled" || r.release_status === "pending") {
+        const st = (r.release_status || '').toLowerCase();
+        if (st === 'draft' || st === 'on_hold' || st === 'held' || st === 'hold') return false;
+        if (st === 'scheduled' || st === 'pending') {
           return Boolean(r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs);
         }
-        return true;
+        return st === 'released' || st === 'published' || st === 'active' || (!st && Boolean(r.published_at));
       });
     }
 
     return list;
   }
 
-  public getAllAdminLearningResources(courseId?: string, moduleId?: string): DbLearningResource[] {
+  public getAllAdminLearningResources(courseId?: string, moduleId?: string, topicId?: string): DbLearningResource[] {
     let list = this.learningResources;
     if (courseId) list = list.filter((r) => r.course_id === courseId);
     if (moduleId) {
@@ -6038,6 +6145,9 @@ class DataService {
         return Boolean(topic && topic.module_id === moduleId);
       });
     }
+    if (topicId) {
+      list = list.filter((r) => r.topic_id === topicId);
+    }
     return list;
   }
 
@@ -6046,18 +6156,27 @@ class DataService {
       throw new Error("A valid Topic UUID is required. Please select an existing topic or create a new topic for this module.");
     }
     if (!data.course_id || !this.isValidUuid(data.course_id)) {
-      throw new Error("Valid course UUID is required for notes.");
+      throw new Error("Valid course UUID is required.");
     }
     if (!data.title?.trim()) {
-      throw new Error("Notes Title is required.");
+      throw new Error("Resource Title is required.");
     }
     if (!data.url?.trim()) {
-      throw new Error("Notes Document URL or uploaded file is required.");
+      throw new Error("Resource URL or content payload is required.");
     }
 
-    const isPublished = data.release_status !== "held" && data.release_status !== "on_hold" && data.release_status !== "scheduled";
-    const releaseStatus = data.release_status || (isPublished ? "released" : "scheduled");
-    const scheduledReleaseAt = data.scheduled_release_at || null;
+    const nowIso = new Date().toISOString();
+    const st = (data.release_status || 'released').toLowerCase();
+    let scheduledAt: string | null = data.scheduled_release_at || null;
+    let releasedAt: string | null = null;
+    let publishedAt: string | null = null;
+
+    if (st === 'draft' || st === 'on_hold' || st === 'held') {
+      scheduledAt = null;
+    } else if (st === 'released') {
+      releasedAt = nowIso;
+      publishedAt = nowIso;
+    }
 
     if (isLiveSupabaseConfigured) {
       const insertPayload: Record<string, any> = {
@@ -6065,14 +6184,16 @@ class DataService {
         course_id: data.course_id,
         module_id: data.module_id && this.isValidUuid(data.module_id) ? data.module_id : null,
         title: data.title.trim(),
-        resource_type: data.resource_type || "notes",
+        resource_type: (data.resource_type || "notes").toLowerCase(),
         url: data.url.trim(),
         is_external: data.is_external ?? false,
         file_size_bytes: data.file_size_bytes || null,
-        release_status: releaseStatus,
-        scheduled_release_at: scheduledReleaseAt,
-        released_at: isPublished ? new Date().toISOString() : null,
-        published_at: isPublished ? new Date().toISOString() : null,
+        release_status: st as any,
+        scheduled_release_at: scheduledAt,
+        released_at: releasedAt,
+        published_at: publishedAt,
+        created_at: nowIso,
+        updated_at: nowIso,
       };
 
       const { data: resRow, error } = await supabase
@@ -6099,8 +6220,8 @@ class DataService {
         release_status: resRow.release_status,
         scheduled_release_at: resRow.scheduled_release_at || undefined,
         released_at: resRow.released_at || undefined,
-        created_at: resRow.created_at || new Date().toISOString(),
-        updated_at: resRow.updated_at || resRow.created_at,
+        created_at: resRow.created_at || nowIso,
+        updated_at: resRow.updated_at || nowIso,
       };
 
       this.learningResources.unshift(persisted);
@@ -6115,11 +6236,15 @@ class DataService {
       course_id: data.course_id,
       module_id: data.module_id,
       title: data.title.trim(),
-      resource_type: data.resource_type || "notes",
+      resource_type: (data.resource_type || "notes").toLowerCase(),
       url: data.url.trim(),
       is_external: data.is_external ?? false,
-      release_status: releaseStatus,
-      created_at: new Date().toISOString(),
+      release_status: st as any,
+      scheduled_release_at: scheduledAt || undefined,
+      released_at: releasedAt || undefined,
+      published_at: publishedAt || undefined,
+      created_at: nowIso,
+      updated_at: nowIso,
     };
     this.learningResources.unshift(fallback);
     this.saveToStorage("learning_resources", this.learningResources);
@@ -6132,20 +6257,38 @@ class DataService {
       throw new Error("Invalid learning resource ID.");
     }
 
+    const nowIso = new Date().toISOString();
     if (isLiveSupabaseConfigured) {
       const dbUpdates: Record<string, any> = {
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
       if (updates.title !== undefined) dbUpdates.title = updates.title.trim();
-      if (updates.resource_type !== undefined) dbUpdates.resource_type = updates.resource_type;
+      if (updates.resource_type !== undefined) dbUpdates.resource_type = updates.resource_type.toLowerCase();
       if (updates.url !== undefined) dbUpdates.url = updates.url.trim();
       if (updates.is_external !== undefined) dbUpdates.is_external = updates.is_external;
       if (updates.file_size_bytes !== undefined) dbUpdates.file_size_bytes = updates.file_size_bytes;
       if (updates.topic_id && this.isValidUuid(updates.topic_id)) dbUpdates.topic_id = updates.topic_id;
-      if (updates.release_status !== undefined) dbUpdates.release_status = updates.release_status;
-      if (updates.scheduled_release_at !== undefined) dbUpdates.scheduled_release_at = updates.scheduled_release_at || null;
-      if (updates.released_at !== undefined) dbUpdates.released_at = updates.released_at || null;
-      if (updates.published_at !== undefined) dbUpdates.published_at = updates.published_at || null;
+      if (updates.module_id && this.isValidUuid(updates.module_id)) dbUpdates.module_id = updates.module_id;
+      if (updates.course_id && this.isValidUuid(updates.course_id)) dbUpdates.course_id = updates.course_id;
+
+      if (updates.release_status !== undefined) {
+        const st = updates.release_status.toLowerCase();
+        dbUpdates.release_status = st;
+        if (st === 'draft') {
+          dbUpdates.scheduled_release_at = null;
+        } else if (st === 'scheduled') {
+          dbUpdates.scheduled_release_at = updates.scheduled_release_at || null;
+        } else if (st === 'released') {
+          dbUpdates.released_at = updates.released_at || nowIso;
+          dbUpdates.published_at = updates.published_at || nowIso;
+        } else if (st === 'on_hold' || st === 'held') {
+          dbUpdates.scheduled_release_at = null;
+        }
+      } else {
+        if (updates.scheduled_release_at !== undefined) dbUpdates.scheduled_release_at = updates.scheduled_release_at || null;
+        if (updates.released_at !== undefined) dbUpdates.released_at = updates.released_at || null;
+        if (updates.published_at !== undefined) dbUpdates.published_at = updates.published_at || null;
+      }
 
       const { data, error } = await supabase
         .from("learning_resources")
@@ -6165,7 +6308,7 @@ class DataService {
     let updated: DbLearningResource | undefined;
     this.learningResources = this.learningResources.map((r) => {
       if (r.id === id) {
-        updated = { ...r, ...updates };
+        updated = { ...r, ...updates, updated_at: nowIso };
         return updated;
       }
       return r;
@@ -7145,7 +7288,7 @@ class DataService {
           difficulty?: string;
           source_ref?: string;
           is_published?: boolean;
-          release_status?: "released" | "held" | "hold" | "scheduled";
+          release_status?: "released" | "held" | "hold" | "on_hold" | "scheduled" | "draft";
           scheduled_release_at?: string;
         },
     questionArg?: string,
@@ -7300,46 +7443,126 @@ class DataService {
     return newFc;
   }
 
-  public getFlashcardsForModule(moduleId: string, courseId?: string): Flashcard[] {
-    const topicIds = new Set(
-      this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id),
-    );
+  public getFlashcardsForModule(moduleId: string, courseId?: string, topicId?: string): Flashcard[] {
     const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
     const nowMs = Date.now();
-    return this.flashcards.filter((f) => {
+
+    // 1. Fetch from unified learning_resources table
+    const lrResources = isStaff
+      ? this.getAllAdminLearningResources(courseId, moduleId, topicId)
+      : this.getLearningResources(courseId, moduleId, topicId);
+
+    const lrCards: Flashcard[] = [];
+    lrResources
+      .filter((r) => this.classifyLearningResource(r) === 'flashcards')
+      .forEach((r) => {
+        const cards = this.parseFlashcardsFromResource(r);
+        cards.forEach((c) => {
+          lrCards.push({
+            id: c.id,
+            course_id: r.course_id,
+            module_id: r.module_id || moduleId,
+            topic_id: r.topic_id,
+            question: c.question,
+            answer: c.answer,
+            difficulty: c.difficulty,
+            release_status: r.release_status as any,
+            is_published: r.release_status === 'released' || r.release_status === 'published',
+            scheduled_release_at: r.scheduled_release_at || undefined,
+            created_at: r.created_at,
+          });
+        });
+      });
+
+    // 2. Fallback merge with any legacy flashcards table records
+    const legacyCards = this.flashcards.filter((f) => {
       if (!isStaff) {
         if (f.is_published === false) return false;
-        if (f.release_status === "held" || f.release_status === "hold" || f.release_status === "on_hold") return false;
+        if (f.release_status === "held" || f.release_status === "hold" || f.release_status === "on_hold" || f.release_status === "draft") return false;
         if (f.release_status === "scheduled" || f.release_status === "pending") {
           const isPast = f.scheduled_release_at && new Date(f.scheduled_release_at).getTime() <= nowMs;
           if (!isPast) return false;
         }
       }
+      if (topicId && f.topic_id && f.topic_id !== topicId) return false;
       if (f.module_id && f.module_id === moduleId) return true;
+      const topicIds = new Set(this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id));
       if (f.topic_id && (topicIds.has(f.topic_id) || f.topic_id === moduleId)) return true;
       return Boolean(courseId && f.course_id === courseId && !f.module_id);
     });
+
+    const seen = new Set<string>();
+    const combined: Flashcard[] = [];
+    for (const card of [...lrCards, ...legacyCards]) {
+      const key = card.question.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(card);
+      }
+    }
+    return combined;
   }
 
-  public getInterviewQuestionsForModule(moduleId: string, courseId?: string): InterviewQuestion[] {
-    const topicIds = new Set(
-      this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id),
-    );
+  public getInterviewQuestionsForModule(moduleId: string, courseId?: string, topicId?: string): InterviewQuestion[] {
     const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
     const nowMs = Date.now();
-    return this.interviews.filter((iq) => {
+
+    // 1. Fetch from unified learning_resources table
+    const lrResources = isStaff
+      ? this.getAllAdminLearningResources(courseId, moduleId, topicId)
+      : this.getLearningResources(courseId, moduleId, topicId);
+
+    const lrQuestions: InterviewQuestion[] = [];
+    lrResources
+      .filter((r) => this.classifyLearningResource(r) === 'interview')
+      .forEach((r) => {
+        const qList = this.parseInterviewQuestionsFromResource(r);
+        qList.forEach((q) => {
+          lrQuestions.push({
+            id: q.id,
+            course_id: r.course_id,
+            module_id: r.module_id || moduleId,
+            topic_id: r.topic_id,
+            question: q.question,
+            model_answer: q.model_answer,
+            answer: q.model_answer,
+            role_category: q.role_category,
+            doc_url: r.is_external ? r.url : undefined,
+            release_status: r.release_status as any,
+            is_published: r.release_status === 'released' || r.release_status === 'published',
+            scheduled_release_at: r.scheduled_release_at || undefined,
+            created_at: r.created_at,
+          });
+        });
+      });
+
+    // 2. Fallback merge with any legacy interview questions
+    const legacyInterviews = this.interviews.filter((iq) => {
       if (!isStaff) {
         if (iq.is_published === false) return false;
-        if (iq.release_status === "held" || iq.release_status === "hold" || iq.release_status === "on_hold") return false;
+        if (iq.release_status === "held" || iq.release_status === "hold" || iq.release_status === "on_hold" || iq.release_status === "draft") return false;
         if (iq.release_status === "scheduled" || iq.release_status === "pending") {
           const isPast = iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() <= nowMs;
           if (!isPast) return false;
         }
       }
+      if (topicId && iq.topic_id && iq.topic_id !== topicId) return false;
       if (iq.module_id && iq.module_id === moduleId) return true;
+      const topicIds = new Set(this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id));
       if (iq.topic_id && (topicIds.has(iq.topic_id) || iq.topic_id === moduleId)) return true;
       return Boolean(courseId && iq.course_id === courseId && !iq.module_id);
     });
+
+    const seen = new Set<string>();
+    const combined: InterviewQuestion[] = [];
+    for (const item of [...lrQuestions, ...legacyInterviews]) {
+      const key = item.question.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(item);
+      }
+    }
+    return combined;
   }
 
   public async deleteFlashcard(id: string): Promise<boolean> {
@@ -7438,7 +7661,7 @@ class DataService {
       job_id?: string | null;
       source_ref?: string;
       is_published?: boolean;
-      release_status?: "released" | "held" | "hold" | "scheduled";
+      release_status?: "released" | "held" | "hold" | "on_hold" | "scheduled" | "draft";
       scheduled_release_at?: string;
     },
   ): Promise<InterviewQuestion> {
@@ -8964,6 +9187,7 @@ class DataService {
     const noteResources = this.learningResources.filter((r) => {
       if (courseId && r.course_id !== courseId) return false;
       if (!isStaff) {
+        if (r.release_status === 'draft') return false;
         if (r.release_status === 'held' || r.release_status === 'hold' || r.release_status === 'on_hold') return false;
         if (r.release_status === 'scheduled' || r.release_status === 'pending') {
           return Boolean(r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs);
@@ -8973,27 +9197,41 @@ class DataService {
     }).map((r) => {
       const course = r.course_id ? this.getCourseById(r.course_id) : undefined;
       const isHeld = r.release_status === 'held' || r.release_status === 'hold' || r.release_status === 'on_hold';
+      const cat = this.classifyLearningResource(r);
+      const isPpt = cat === 'ppt';
+      const isFc = cat === 'flashcards';
+      const isIq = cat === 'interview';
+
       return {
         id: r.id,
         topicId: r.topic_id || r.id,
         courseId: r.course_id || '',
         courseName: course?.title || "SkillNova Course",
-        topicTitle: r.title || "Learning Document",
-        description: isHeld ? "Resource is currently on hold." : "Comprehensive notes, guides, and curriculum documents.",
+        topicTitle: r.title || (isPpt ? "Presentation Slides" : isFc ? "Flashcards" : isIq ? "Interview Questions" : "Learning Document"),
+        description: isHeld ? "Resource is currently on hold." : (isPpt ? "Course presentation slides." : isFc ? "Interactive flashcards." : isIq ? "Interview preparation questions." : "Comprehensive notes and curriculum documents."),
         publishedAt: r.published_at ? new Date(r.published_at).toLocaleDateString() : (r.created_at ? new Date(r.created_at).toLocaleDateString() : "Today"),
         scheduledAt: r.scheduled_release_at,
         releaseStatus: r.release_status || "published",
-        driveNotesUrl: isHeld ? undefined : r.url,
-        pdfUrl: isHeld ? undefined : (r.resource_type === 'pdf' ? r.url : undefined),
-        hasNotes: true,
+        driveNotesUrl: (!isHeld && !isPpt && !isFc) ? r.url : undefined,
+        pdfUrl: (!isHeld && r.resource_type === 'pdf') ? r.url : undefined,
+        pptUrl: (!isHeld && isPpt) ? r.url : undefined,
+        hasNotes: !isPpt && !isFc && !isIq,
         hasRecording: false,
-        hasPpt: false,
-        resourceType: r.resource_type || 'notes',
+        hasPpt: isPpt,
+        resourceType: isPpt ? 'ppt' : isFc ? 'flashcards' : isIq ? 'interview' : (r.resource_type || 'notes'),
         isHeld,
       };
     });
 
-    return [...topicResources, ...presentationResources, ...noteResources, ...flashcardResources, ...interviewResources];
+    // Deduplicate against learning resources to prevent double-display
+    const lrIds = new Set(this.learningResources.map(lr => lr.id));
+    const lrUrls = new Set(this.learningResources.map(lr => (lr.url || '').toLowerCase()).filter(Boolean));
+
+    const filteredPresentations = presentationResources.filter(p => !lrIds.has(p.id) && !(p.pptUrl && lrUrls.has(p.pptUrl.toLowerCase())));
+    const filteredFlashcards = flashcardResources.filter(fc => !lrIds.has(fc.id));
+    const filteredInterviews = interviewResources.filter(iq => !lrIds.has(iq.id));
+
+    return [...topicResources, ...filteredPresentations, ...noteResources, ...filteredFlashcards, ...filteredInterviews];
   }
 
   public getQuizQuestions(courseId?: string, topicId?: string): QuizQuestion[] {

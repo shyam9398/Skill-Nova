@@ -266,7 +266,7 @@ export interface Topic {
 
   status?: "completed" | "in_progress" | "locked" | "published";
 
-  release_status?: "draft" | "held" | "hold" | "scheduled" | "pending" | "released" | "published" | "active" | "archived";
+  release_status?: "draft" | "held" | "hold" | "on_hold" | "scheduled" | "pending" | "released" | "published" | "active" | "archived";
 
   release_mode?: "immediate" | "scheduled";
 
@@ -397,7 +397,7 @@ export interface Flashcard {
   difficulty?: "easy" | "medium" | "hard";
   source_ref?: string;
   is_published?: boolean;
-  release_status?: 'released' | 'held' | 'hold' | 'scheduled' | 'published' | 'pending' | 'draft';
+  release_status?: 'released' | 'held' | 'hold' | 'on_hold' | 'scheduled' | 'published' | 'pending' | 'draft';
   scheduled_release_at?: string;
   released_at?: string;
   published_at?: string;
@@ -636,7 +636,7 @@ export interface InterviewQuestion {
   sourceCitation?: string;
   difficulty?: "easy" | "medium" | "hard";
   is_published?: boolean;
-  release_status?: 'released' | 'held' | 'hold' | 'scheduled' | 'published' | 'pending' | 'draft';
+  release_status?: 'released' | 'held' | 'hold' | 'on_hold' | 'scheduled' | 'published' | 'pending' | 'draft';
   scheduled_release_at?: string;
   released_at?: string;
   published_at?: string;

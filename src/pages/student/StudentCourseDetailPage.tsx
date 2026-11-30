@@ -174,6 +174,21 @@ export const StudentCourseDetailPage: React.FC = () => {
     );
 
     // 2. PPT Presentations (Strict deduplication by URL and title to prevent double-display; exclude legacy mock PPTs)
+    const lrPpts = dataService.getLearningResources(course?.id, modId)
+      .filter(lr => lr.resource_type === 'presentation' || dataService.classifyLearningResource(lr) === 'ppt')
+      .map(lr => ({
+        id: lr.id,
+        module_id: modId,
+        course_id: lr.course_id,
+        title: lr.title,
+        description: 'Course presentation slides.',
+        ppt_url: lr.url,
+        total_slides: 10,
+        release_status: lr.release_status,
+        scheduled_release_at: lr.scheduled_release_at,
+        is_published: lr.release_status === 'released' || lr.release_status === 'published' || (lr.release_status as any) === 'active'
+      }));
+
     const ppts = allPresentations.filter(p => p.module_id === modId && !p.id.startsWith('pres-'));
     const topicPpts = modTopics.filter(t =>
       (t.resource_type === 'ppt' || t.resource_type === 'ppt_presentation') &&
@@ -182,12 +197,17 @@ export const StudentCourseDetailPage: React.FC = () => {
         p.id === t.id ||
         (p.ppt_url && t.ppt_url && p.ppt_url.trim().toLowerCase() === t.ppt_url.trim().toLowerCase()) ||
         (p.title && t.title && p.title.trim().toLowerCase() === t.title.trim().toLowerCase())
+      ) &&
+      !lrPpts.some(lp =>
+        lp.id === t.id ||
+        (lp.ppt_url && t.ppt_url && lp.ppt_url.trim().toLowerCase() === t.ppt_url.trim().toLowerCase()) ||
+        (lp.title && t.title && lp.title.trim().toLowerCase() === t.title.trim().toLowerCase())
       )
     );
 
     const rawCombinedPpts = (modId === 'mod-fs-1')
       ? [] // Explicitly removed mock PPT in module 1
-      : [...ppts, ...topicPpts];
+      : [...lrPpts, ...ppts, ...topicPpts];
     const seenPptKeys = new Set<string>();
     const deduplicatedPpts = rawCombinedPpts.filter(p => {
       const key = (p.ppt_url?.trim() || p.title?.trim() || p.id).toLowerCase();
@@ -202,20 +222,22 @@ export const StudentCourseDetailPage: React.FC = () => {
       t.resource_type !== 'interview' &&
       t.resource_type !== 'doc_questions'
     );
-    const dbNotes = dataService.getLearningResources(course?.id, modId).map(lr => ({
-      id: lr.id,
-      module_id: modId,
-      course_id: lr.course_id,
-      title: lr.title,
-      description: 'Course study material and reading notes.',
-      drive_notes_link: lr.url,
-      doc_url: lr.url,
-      pdf_url: lr.resource_type === 'pdf' ? lr.url : undefined,
-      resource_type: lr.resource_type,
-      release_status: lr.release_status,
-      scheduled_release_at: lr.scheduled_release_at,
-      class_date: lr.published_at ? new Date(lr.published_at).toISOString().split('T')[0] : 'Today'
-    }));
+    const dbNotes = dataService.getLearningResources(course?.id, modId)
+      .filter(lr => dataService.classifyLearningResource(lr) === 'notes')
+      .map(lr => ({
+        id: lr.id,
+        module_id: modId,
+        course_id: lr.course_id,
+        title: lr.title,
+        description: 'Course study material and reading notes.',
+        drive_notes_link: lr.url,
+        doc_url: lr.url,
+        pdf_url: lr.resource_type === 'pdf' ? lr.url : undefined,
+        resource_type: lr.resource_type,
+        release_status: lr.release_status,
+        scheduled_release_at: lr.scheduled_release_at,
+        class_date: lr.published_at ? new Date(lr.published_at).toISOString().split('T')[0] : 'Today'
+      }));
     const seenNoteKeys = new Set<string>();
     const notes = [...topicNotes, ...dbNotes].filter(n => {
       const key = (n.drive_notes_link || n.doc_url || n.title || n.id).toLowerCase();

@@ -18,6 +18,8 @@ export const ResourcePublishingPage: React.FC = () => {
   const [selectedModuleId, setSelectedModuleId] = useState('');
   const [subModules, setSubModules] = useState<CourseSubModule[]>([]);
   const [selectedSubModuleId, setSelectedSubModuleId] = useState('');
+  const [moduleTopics, setModuleTopics] = useState<Topic[]>([]);
+  const [selectedTopicId, setSelectedTopicId] = useState('');
 
   // Exactly the 5 Resource Types required
   const [selectedType, setSelectedType] = useState<ResourceType>('video');
@@ -136,12 +138,13 @@ export const ResourcePublishingPage: React.FC = () => {
     const list = dataService.getCoursesForCurrentUser();
     setCourses(list);
     const activeCourseId = selectedCourseId || (list.length > 0 ? list[0].id : '');
+    let activeModId = '';
     if (activeCourseId) {
       if (!selectedCourseId) setSelectedCourseId(activeCourseId);
       const mods = dataService.getModulesForCourse(activeCourseId);
       setModules(mods);
       if (mods.length > 0) {
-        const activeModId = (selectedModuleId && mods.some(m => m.id === selectedModuleId)) ? selectedModuleId : mods[0].id;
+        activeModId = (selectedModuleId && mods.some(m => m.id === selectedModuleId)) ? selectedModuleId : mods[0].id;
         setSelectedModuleId(activeModId);
         const subMods = dataService.getSubModules(activeModId, activeCourseId);
         setSubModules(subMods);
@@ -154,29 +157,50 @@ export const ResourcePublishingPage: React.FC = () => {
         setSelectedSubModuleId('');
       }
     }
-    setExistingResources(dataService.getAllAdminTopics());
-    setExistingFlashcards(dataService.getFlashcards());
-    setExistingInterviews(dataService.getInterviewQuestions());
+    const allTopics = dataService.getAllAdminTopics();
+    setExistingResources(allTopics);
+
+    const scopedTopics = allTopics.filter(
+      (t) => t.course_id === activeCourseId && (!activeModId || t.module_id === activeModId),
+    );
+    setModuleTopics(scopedTopics);
+    setSelectedTopicId((prev) =>
+      prev && scopedTopics.some((t) => t.id === prev) ? prev : (scopedTopics[0]?.id || ''),
+    );
+
+    const allCards = dataService.getFlashcards();
+    setExistingFlashcards(
+      activeCourseId
+        ? allCards.filter((fc) => !fc.course_id || fc.course_id === activeCourseId)
+        : allCards,
+    );
+    const allIqs = dataService.getInterviewQuestions();
+    setExistingInterviews(
+      activeCourseId
+        ? allIqs.filter((iq) => !iq.course_id || iq.course_id === activeCourseId)
+        : allIqs,
+    );
   };
 
   const handleCourseChange = (courseId: string) => {
     setSelectedCourseId(courseId);
     const mods = dataService.getModulesForCourse(courseId);
     setModules(mods);
+    const nextModId = mods[0]?.id || '';
+    setSelectedModuleId(nextModId);
     if (mods.length > 0) {
-      setSelectedModuleId(mods[0].id);
-      const subMods = dataService.getSubModules(mods[0].id, courseId);
+      const subMods = dataService.getSubModules(nextModId, courseId);
       setSubModules(subMods);
-      if (subMods.length > 0) {
-        setSelectedSubModuleId(subMods[0].id);
-      } else {
-        setSelectedSubModuleId('');
-      }
+      setSelectedSubModuleId(subMods[0]?.id || '');
     } else {
-      setSelectedModuleId('');
       setSubModules([]);
       setSelectedSubModuleId('');
     }
+    const scopedTopics = dataService
+      .getAllAdminTopics(courseId)
+      .filter((t) => !nextModId || t.module_id === nextModId);
+    setModuleTopics(scopedTopics);
+    setSelectedTopicId(scopedTopics[0]?.id || '');
   };
 
   const handleModuleChange = (moduleId: string) => {
@@ -188,6 +212,11 @@ export const ResourcePublishingPage: React.FC = () => {
     } else {
       setSelectedSubModuleId('');
     }
+    const scopedTopics = dataService
+      .getAllAdminTopics(selectedCourseId)
+      .filter((t) => t.module_id === moduleId);
+    setModuleTopics(scopedTopics);
+    setSelectedTopicId(scopedTopics[0]?.id || '');
   };
 
   // Validation function for page / slide restrictions (Requirement 9)
@@ -209,6 +238,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
     // Special case for flashcard creation (Multi-Card Deck)
     if (selectedType === 'flashcards') {
+      if (isSubmitting) return;
       const validCards = flashcardItems.filter(f => f.question.trim() && f.answer.trim());
       if (validCards.length === 0) {
         setFeedback({ type: 'error', message: 'At least one Flashcard with Question and Answer is required.' });
@@ -227,11 +257,19 @@ export const ResourcePublishingPage: React.FC = () => {
           ? new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).toISOString()
           : undefined;
 
+        // Resolve valid topics.id UUID (never pass module_id/sub_module_id as topic_id)
+        const targetTopic = selectedTopicId
+          ? moduleTopics.find((t) => t.id === selectedTopicId)
+          : await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId);
+        const resolvedTopicId = targetTopic ? targetTopic.id : (await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId)).id;
+        setSelectedTopicId(resolvedTopicId);
+
         for (let i = 0; i < validCards.length; i++) {
           const card = validCards[i];
           await dataService.addFlashcard({
             course_id: selectedCourseId,
-            topic_id: selectedSubModuleId || selectedModuleId,
+            module_id: selectedModuleId,
+            topic_id: resolvedTopicId,
             question: card.question.trim(),
             answer: card.answer.trim(),
             difficulty: card.difficulty,
@@ -241,11 +279,12 @@ export const ResourcePublishingPage: React.FC = () => {
           });
         }
 
+        await dataService.syncFlashcardsFromSupabase(true);
         setFlashcardItems([{ id: '1', question: '', answer: '', difficulty: 'medium' }]);
-        setExistingFlashcards(dataService.getFlashcards());
+        loadData();
         setFeedback({
           type: 'success',
-          message: `${validCards.length} Flashcard(s) saved directly to Supabase!`
+          message: `${validCards.length} Flashcard(s) saved permanently to Supabase!`
         });
         setTimeout(() => setFeedback(null), 4000);
       } catch (err: any) {
@@ -258,6 +297,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
     // Special case for Structured Interview Q&A (Requirement 6)
     if (selectedType === 'interview' && interviewMode === 'qa') {
+      if (isSubmitting) return;
       const validQAs = interviewQAList.filter(q => q.question.trim() && q.answer.trim());
       if (validQAs.length === 0) {
         setFeedback({ type: 'error', message: 'At least one Interview Question with Question and Answer is required.' });
@@ -276,15 +316,25 @@ export const ResourcePublishingPage: React.FC = () => {
           ? new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).toISOString()
           : undefined;
 
+        // Resolve valid topics.id UUID (or reuse/create module topic container; never pass module_id as topic_id)
+        const targetTopic = selectedTopicId
+          ? moduleTopics.find((t) => t.id === selectedTopicId)
+          : await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId, topicTitle.trim() || undefined);
+        const resolvedTopicId = targetTopic
+          ? targetTopic.id
+          : (await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId, topicTitle.trim() || undefined)).id;
+        setSelectedTopicId(resolvedTopicId);
+
         for (const item of validQAs) {
           await dataService.addInterviewQuestion(
-            selectedSubModuleId || selectedModuleId,
+            resolvedTopicId,
             item.question.trim(),
             item.answer.trim(),
             item.roleCategory || 'Full Stack Engineer',
             [],
             {
               course_id: selectedCourseId,
+              module_id: selectedModuleId,
               is_published: isReleased,
               release_status: isReleased ? 'released' : 'scheduled',
               scheduled_release_at: scheduledIso
@@ -292,11 +342,12 @@ export const ResourcePublishingPage: React.FC = () => {
           );
         }
 
+        await dataService.syncInterviewQuestionsFromSupabase(true);
         setInterviewQAList([{ id: '1', question: '', answer: '', roleCategory: 'Full Stack Engineer' }]);
-        setExistingInterviews(dataService.getInterviewQuestions());
+        loadData();
         setFeedback({
           type: 'success',
-          message: `${validQAs.length} Interview Question(s) saved to Supabase! Status: ${
+          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase! Status: ${
             isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
           }`
         });
@@ -640,6 +691,31 @@ export const ResourcePublishingPage: React.FC = () => {
           {/* CATEGORY 5: FLASHCARDS MULTI-CARD FORM (Requirement 5) */}
           {selectedType === 'flashcards' ? (
             <div className="space-y-4">
+              {/* Target Topic Selector (topics.id FK) */}
+              <div className="p-4 bg-[#15233A] rounded-2xl border border-white/10 space-y-1.5">
+                <label className="text-xs font-bold text-[#F0F5FF] uppercase tracking-wider font-mono block">
+                  3. Target Curriculum Topic (Supabase `topics.id`)
+                </label>
+                <select
+                  aria-label="Select Flashcards Target Topic"
+                  value={selectedTopicId}
+                  onChange={(e) => setSelectedTopicId(e.target.value)}
+                  className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-3.5 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-purple-500"
+                >
+                  <option value="">
+                    Auto-select or create default topic in {selectedModule?.title || 'selected module'}
+                  </option>
+                  {moduleTopics.map((topic) => (
+                    <option key={topic.id} value={topic.id}>
+                      {topic.title}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-[#9BAAC2]">
+                  Flashcards are permanently linked to the selected topic&apos;s Supabase UUID so students can study them after refresh.
+                </p>
+              </div>
+
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-purple-300 uppercase font-mono block">
                   Flashcard Set / Deck Builder ({flashcardItems.length} {flashcardItems.length === 1 ? 'Card' : 'Cards'})
@@ -797,44 +873,48 @@ export const ResourcePublishingPage: React.FC = () => {
             /* STANDARD RESOURCE CATEGORIES (1: Videos, 2: PPT, 3: Notes, 4: Interview) */
             <>
               {/* Title & Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">
-                    Resource Title <span className="text-[#397BFF]">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Distributed Consensus & Raft Architecture"
-                    value={topicTitle}
-                    onChange={(e) => setTopicTitle(e.target.value)}
-                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
-                  />
-                </div>
+              {!(selectedType === 'interview' && interviewMode === 'qa') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-bold text-[#F0F5FF] block mb-1">
+                      Resource Title <span className="text-[#397BFF]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Distributed Consensus & Raft Architecture"
+                      value={topicTitle}
+                      onChange={(e) => setTopicTitle(e.target.value)}
+                      className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                    />
+                  </div>
 
-                <div>
-                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Curriculum Class Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={classDate}
-                    onChange={(e) => setClassDate(e.target.value)}
-                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
-                  />
+                  <div>
+                    <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Curriculum Class Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={classDate}
+                      onChange={(e) => setClassDate(e.target.value)}
+                      className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Description */}
-              <div>
-                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Description / Syllabus Notes</label>
-                <textarea
-                  rows={2}
-                  placeholder="Outline key learning outcomes and competencies for students..."
-                  value={topicDesc}
-                  onChange={(e) => setTopicDesc(e.target.value)}
-                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
-                />
-              </div>
+              {!(selectedType === 'interview' && interviewMode === 'qa') && (
+                <div>
+                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Description / Syllabus Notes</label>
+                  <textarea
+                    rows={2}
+                    placeholder="Outline key learning outcomes and competencies for students..."
+                    value={topicDesc}
+                    onChange={(e) => setTopicDesc(e.target.value)}
+                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                  />
+                </div>
+              )}
 
               {/* 1. VIDEOS FORM */}
               {selectedType === 'video' && (
@@ -1023,6 +1103,28 @@ export const ResourcePublishingPage: React.FC = () => {
                   {interviewMode === 'qa' ? (
                     /* Structured Q&A Editor */
                     <div className="space-y-4">
+                      {/* Target Topic Selector (topics.id FK) */}
+                      <div className="p-3.5 bg-[#0A101D] rounded-2xl border border-emerald-500/20 space-y-1.5">
+                        <label className="text-xs font-bold text-emerald-300 uppercase tracking-wider font-mono block">
+                          3. Target Curriculum Topic (`topics.id`)
+                        </label>
+                        <select
+                          aria-label="Select Interview Target Topic"
+                          value={selectedTopicId}
+                          onChange={(e) => setSelectedTopicId(e.target.value)}
+                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500"
+                        >
+                          <option value="">
+                            Auto-select or create topic in {selectedModule?.title || 'selected module'}
+                          </option>
+                          {moduleTopics.map((topic) => (
+                            <option key={topic.id} value={topic.id}>
+                              {topic.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-emerald-300 uppercase font-mono block">
                           Text-Based Interview Questions ({interviewQAList.length} {interviewQAList.length === 1 ? 'Question' : 'Questions'})
@@ -1385,8 +1487,14 @@ export const ResourcePublishingPage: React.FC = () => {
                           type="button"
                           onClick={async () => {
                             if (window.confirm("Delete this flashcard?")) {
-                              await dataService.deleteFlashcard(fc.id);
-                              setExistingFlashcards(dataService.getFlashcards());
+                              try {
+                                await dataService.deleteFlashcard(fc.id);
+                                loadData();
+                                setFeedback({ type: 'success', message: 'Flashcard deleted permanently from Supabase.' });
+                                setTimeout(() => setFeedback(null), 3000);
+                              } catch (err: any) {
+                                setFeedback({ type: 'error', message: err?.message || 'Failed to delete flashcard.' });
+                              }
                             }
                           }}
                           className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
@@ -1433,11 +1541,15 @@ export const ResourcePublishingPage: React.FC = () => {
                               type="button"
                               onClick={async () => {
                                 const next = isLive ? 'held' : 'released';
-                                await dataService.updateInterviewQuestion(iq.id, {
-                                  release_status: next,
-                                  is_published: next === 'released'
-                                });
-                                setExistingInterviews(dataService.getInterviewQuestions());
+                                try {
+                                  await dataService.updateInterviewQuestion(iq.id, {
+                                    release_status: next,
+                                    is_published: next === 'released'
+                                  });
+                                  loadData();
+                                } catch (err: any) {
+                                  setFeedback({ type: 'error', message: err?.message || 'Failed to update interview question status.' });
+                                }
                               }}
                               className="text-xs font-bold px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-white transition"
                             >
@@ -1460,8 +1572,14 @@ export const ResourcePublishingPage: React.FC = () => {
                               type="button"
                               onClick={async () => {
                                 if (window.confirm("Delete this interview question?")) {
-                                  await dataService.deleteInterviewQuestion(iq.id);
-                                  setExistingInterviews(dataService.getInterviewQuestions());
+                                  try {
+                                    await dataService.deleteInterviewQuestion(iq.id);
+                                    loadData();
+                                    setFeedback({ type: 'success', message: 'Interview question deleted from Supabase.' });
+                                    setTimeout(() => setFeedback(null), 3000);
+                                  } catch (err: any) {
+                                    setFeedback({ type: 'error', message: err?.message || 'Failed to delete interview question.' });
+                                  }
                                 }
                               }}
                               className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
@@ -1729,15 +1847,19 @@ export const ResourcePublishingPage: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   if (!editFcQuestion.trim() || !editFcAnswer.trim()) return;
-                  await dataService.updateFlashcard(editingFlashcard.id, {
-                    question: editFcQuestion.trim(),
-                    answer: editFcAnswer.trim(),
-                    difficulty: editFcDifficulty
-                  });
-                  setEditingFlashcard(null);
-                  setExistingFlashcards(dataService.getFlashcards());
-                  setFeedback({ type: 'success', message: 'Flashcard updated successfully!' });
-                  setTimeout(() => setFeedback(null), 3000);
+                  try {
+                    await dataService.updateFlashcard(editingFlashcard.id, {
+                      question: editFcQuestion.trim(),
+                      answer: editFcAnswer.trim(),
+                      difficulty: editFcDifficulty
+                    });
+                    setEditingFlashcard(null);
+                    loadData();
+                    setFeedback({ type: 'success', message: 'Flashcard updated permanently in Supabase!' });
+                    setTimeout(() => setFeedback(null), 3000);
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err?.message || 'Failed to update flashcard in Supabase.' });
+                  }
                 }}
                 className="px-5 py-2 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-500"
               >
@@ -1807,16 +1929,20 @@ export const ResourcePublishingPage: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   if (!editIqQuestion.trim() || !editIqAnswer.trim()) return;
-                  await dataService.updateInterviewQuestion(editingInterview.id, {
-                    question: editIqQuestion.trim(),
-                    model_answer: editIqAnswer.trim(),
-                    answer: editIqAnswer.trim(),
-                    role_category: editIqRole.trim()
-                  });
-                  setEditingInterview(null);
-                  setExistingInterviews(dataService.getInterviewQuestions());
-                  setFeedback({ type: 'success', message: 'Interview question updated successfully!' });
-                  setTimeout(() => setFeedback(null), 3000);
+                  try {
+                    await dataService.updateInterviewQuestion(editingInterview.id, {
+                      question: editIqQuestion.trim(),
+                      model_answer: editIqAnswer.trim(),
+                      answer: editIqAnswer.trim(),
+                      role_category: editIqRole.trim()
+                    });
+                    setEditingInterview(null);
+                    loadData();
+                    setFeedback({ type: 'success', message: 'Interview question updated permanently in Supabase!' });
+                    setTimeout(() => setFeedback(null), 3000);
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err?.message || 'Failed to update interview question in Supabase.' });
+                  }
                 }}
                 className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500"
               >

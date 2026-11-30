@@ -814,10 +814,10 @@ export const StudentCourseDetailPage: React.FC = () => {
                   if (q.is_published === false) return false;
                   if (q.scheduled_release_at && new Date(q.scheduled_release_at).getTime() > Date.now()) return false;
                   if (selectedModuleId !== 'all') {
-                    if (q.topic_id === selectedModuleId) return true;
+                    if (q.module_id === selectedModuleId || q.topic_id === selectedModuleId) return true;
                     const curMod = modules.find(m => m.id === selectedModuleId);
                     if (curMod?.topics?.some(t => t.id === q.topic_id)) return true;
-                    if (q.course_id === course?.id) return true;
+                    if (!q.topic_id && !q.module_id && q.course_id === course?.id) return true;
                     return false;
                   }
                   return q.course_id === course?.id || !q.course_id;

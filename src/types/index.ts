@@ -339,9 +339,11 @@ export type SaturdaySpecialSession = SaturdaySpecial;
 
 export interface Flashcard {
   id: string;
-  topic_id?: string;
+  topic_id?: string | null;
   topic_title?: string;
+  module_id?: string;
   course_id?: string;
+  job_id?: string | null;
   question: string;
   answer: string;
   difficulty?: "easy" | "medium" | "hard";
@@ -558,8 +560,11 @@ export interface StudentRoadmapProgress {
 
 export interface InterviewQuestion {
   id: string;
-  topic_id?: string;
-  course_id?: string;
+  topic_id?: string | null;
+  topic_title?: string;
+  module_id?: string;
+  course_id?: string | null;
+  job_id?: string | null;
   role_category?: string;
   question: string;
   model_answer?: string;
@@ -581,7 +586,7 @@ export interface AIGenerationJob {
 
   course_id: string;
 
-  topic_id: string;
+  topic_id?: string | null;
 
   document_name: string;
 

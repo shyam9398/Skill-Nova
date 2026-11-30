@@ -19,7 +19,7 @@ import { dataService } from '../../services/dataService';
 import type { AIGenerationJob, Course, Topic } from '../../types';
 
 export const AIContentGeneratorPage: React.FC = () => {
-  const [courses] = useState<Course[]>(dataService.getCourses());
+  const [courses, setCourses] = useState<Course[]>(() => dataService.getCourses());
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || '');
   const [selectedTopicId, setSelectedTopicId] = useState<string>('');
   const [activeJob, setActiveJob] = useState<AIGenerationJob | null>(() => {
@@ -29,11 +29,34 @@ export const AIContentGeneratorPage: React.FC = () => {
 
   // Upload & Generation state
   const [isUploading, setIsUploading] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [fileName, setFileName] = useState('');
   const [fileSize, setFileSize] = useState('');
   const [rawTextSample, setRawTextSample] = useState('');
   const [reviewTab, setReviewTab] = useState<'summary' | 'flashcards' | 'quizzes' | 'interview' | 'concepts'>('summary');
   const [publishSuccess, setPublishSuccess] = useState(false);
+  const [, setSyncTick] = useState(0);
+
+  React.useEffect(() => {
+    void dataService.syncCoursesFromSupabase();
+    void dataService.syncTopicsFromSupabase();
+    void dataService.syncAIJobsFromSupabase();
+    const unsub = dataService.subscribe(() => {
+      const updatedCourses = dataService.getCourses();
+      setCourses(updatedCourses);
+      setSelectedCourseId((prev) =>
+        prev && updatedCourses.some((c) => c.id === prev) ? prev : (updatedCourses[0]?.id || ''),
+      );
+      setActiveJob((prev) => {
+        const jobs = dataService.getAIJobs();
+        if (prev) return jobs.find((j) => j.id === prev.id) || prev;
+        return jobs[0] || null;
+      });
+      setSyncTick((t) => t + 1);
+    });
+    return unsub;
+  }, []);
 
   const selectedCourse = courses.find(c => c.id === selectedCourseId);
   const topics: Topic[] = selectedCourse ? dataService.getTopics(selectedCourse.id) : [];
@@ -46,33 +69,45 @@ export const AIContentGeneratorPage: React.FC = () => {
     setRawTextSample(`[Extracted text stream from ${file.name}]\nSection 1: Core Paradigms\nModern distributed backends require deterministic concurrency models and unified memory bounds. In Node.js / React microservices, asynchronous execution handles non-blocking I/O via the V8 event loop phases: timers, pending callbacks, idle/prepare, poll, check, and close callbacks...`);
   };
 
-  const handleTriggerAIGeneration = () => {
-    if (!selectedCourseId) return;
+  const handleTriggerAIGeneration = async () => {
+    if (!selectedCourseId || isUploading) return;
     setIsUploading(true);
     setPublishSuccess(false);
+    setActionError(null);
 
-    setTimeout(() => {
-      const topicTitle = topics.find(t => t.id === selectedTopicId)?.title || 'Modern Architecture & Async Runtimes';
-      const newJob = dataService.generateAIContentFromDoc(
+    try {
+      const topicTitle = topics.find(t => t.id === selectedTopicId)?.title || selectedCourse?.title || 'Core Topic';
+      const newJob = await dataService.generateAIContentFromDoc(
         selectedCourseId,
-        selectedTopicId || 't-new',
+        selectedTopicId || null,
         fileName || 'Architecture_Fundamentals.pdf',
         rawTextSample || `Document for ${topicTitle}`
       );
       setActiveJob(newJob);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to generate AI content in Supabase.');
+    } finally {
       setIsUploading(false);
-    }, 1800);
+    }
   };
 
-  const handlePublishJob = () => {
-    if (!activeJob) return;
-    dataService.approveAndPublishAIJob(activeJob.id, 'Dr. Evelyn Reed (Admin)');
-    setPublishSuccess(true);
-    setActiveJob({
-      ...activeJob,
-      status: 'published'
-    });
-    setTimeout(() => setPublishSuccess(false), 4000);
+  const handlePublishJob = async () => {
+    if (!activeJob || isPublishing) return;
+    setIsPublishing(true);
+    setActionError(null);
+    try {
+      await dataService.approveAndPublishAIJob(activeJob.id, 'Administrator');
+      setPublishSuccess(true);
+      setActiveJob({
+        ...activeJob,
+        status: 'published'
+      });
+      setTimeout(() => setPublishSuccess(false), 4000);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to publish generated materials to Supabase.');
+    } finally {
+      setIsPublishing(false);
+    }
   };
 
   const handleRejectJob = () => {
@@ -115,13 +150,21 @@ export const AIContentGeneratorPage: React.FC = () => {
             </button>
             <button
               onClick={handlePublishJob}
-              className="px-5 py-2.5 rounded-lg bg-gradient-to-r from-[#397BFF] to-[#77B4FF] text-white font-semibold text-sm flex items-center gap-2 hover:shadow-[0_0_20px_rgba(57,123,255,0.4)] transition"
+              disabled={isPublishing}
+              className="px-5 py-2.5 rounded-lg bg-gradient-to-r from-[#397BFF] to-[#77B4FF] text-white font-semibold text-sm flex items-center gap-2 hover:shadow-[0_0_20px_rgba(57,123,255,0.4)] transition disabled:opacity-50"
             >
-              <CheckCircle className="w-4 h-4" /> Approve & Publish to Students
+              <CheckCircle className="w-4 h-4" /> {isPublishing ? 'Publishing to Supabase...' : 'Approve & Publish to Students'}
             </button>
           </div>
         )}
       </div>
+
+      {actionError && (
+        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 flex items-center gap-3 text-xs font-medium">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
 
       {publishSuccess && (
         <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-between animate-fadeIn">

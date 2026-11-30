@@ -24,6 +24,7 @@ import type { InterviewQuestion } from '../../types';
 
 export const StudentInterviewPrepPage: React.FC = () => {
   const [questions, setQuestions] = useState<InterviewQuestion[]>(() => dataService.getInterviewQuestions());
+  const [loadState, setLoadState] = useState(() => dataService.getInterviewQuestionsLoadState());
   const [search, setSearch] = useState('');
   const [difficultyFilter, setDifficultyFilter] = useState('all');
   const [viewMode, setViewMode] = useState<'practice' | 'list'>('practice');
@@ -39,20 +40,31 @@ export const StudentInterviewPrepPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useEffect(() => {
+    void dataService.syncCoursesFromSupabase();
+    void dataService.syncTopicsFromSupabase();
     void dataService.syncInterviewQuestionsFromSupabase();
     const update = () => {
       const q = dataService.getInterviewQuestions();
       setQuestions(q);
+      setLoadState(dataService.getInterviewQuestionsLoadState());
       setExpandedId(prev => prev ?? (q[0]?.id || null));
     };
     update();
     return dataService.subscribe(update);
   }, []);
 
+  const currentUser = dataService.getCurrentUser();
+  const enrolledCourseIds = new Set(
+    dataService.getEnrolledCourses(currentUser?.id).map((c) => c.id),
+  );
+
   const filtered = questions.filter(q => {
     // Only show published questions (or those past scheduled release)
     if (q.is_published === false) return false;
     if (q.scheduled_release_at && new Date(q.scheduled_release_at).getTime() > Date.now()) {
+      return false;
+    }
+    if (enrolledCourseIds.size > 0 && q.course_id && !enrolledCourseIds.has(q.course_id)) {
       return false;
     }
     const diff = q.difficulty || 'medium';
@@ -211,7 +223,25 @@ export const StudentInterviewPrepPage: React.FC = () => {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {loadState.loading && questions.length === 0 ? (
+        <div className="bg-[#101A2D] border border-white/10 rounded-3xl p-12 text-center text-[#9BAAC2] space-y-3">
+          <Clock className="w-8 h-8 text-[#397BFF] mx-auto animate-spin" />
+          <p className="text-xs">Loading interview questions from Supabase...</p>
+        </div>
+      ) : loadState.error && questions.length === 0 ? (
+        <div className="bg-[#101A2D] border border-rose-500/30 rounded-3xl p-10 text-center text-[#9BAAC2] space-y-3">
+          <HelpCircle className="w-10 h-10 text-rose-400 mx-auto" />
+          <h4 className="text-base font-bold text-[#F0F5FF]">Unable to Load Interview Questions</h4>
+          <p className="text-xs">{loadState.error}</p>
+          <button
+            type="button"
+            onClick={() => void dataService.syncInterviewQuestionsFromSupabase(true)}
+            className="px-4 py-2 rounded-xl bg-[#397BFF] text-white text-xs font-bold hover:opacity-90 transition"
+          >
+            Retry
+          </button>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="bg-[#101A2D] border border-white/10 rounded-3xl p-12 text-center text-[#9BAAC2] space-y-3">
           <HelpCircle className="w-10 h-10 text-[#397BFF] mx-auto opacity-60" />
           <h4 className="text-base font-bold text-[#F0F5FF]">No Interview Questions Found</h4>

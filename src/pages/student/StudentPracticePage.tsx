@@ -4,15 +4,13 @@ import {
   Layers, 
   HelpCircle, 
   BookOpen, 
-  CheckCircle, 
-  Clock, 
-  TrendingUp,
-  Award
+  Award,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 import { FlashcardDeck } from '../../components/practice/FlashcardDeck';
 import { QuizEngine } from '../../components/practice/QuizEngine';
-import type { Course, Topic } from '../../types';
 
 export const StudentPracticePage: React.FC = () => {
   const [, setTick] = useState(0);
@@ -21,18 +19,29 @@ export const StudentPracticePage: React.FC = () => {
   const [selectedCourseId, setSelectedCourseId] = useState(enrolledCourses[0]?.id || '');
   const [mode, setMode] = useState<'flashcards' | 'quiz'>('flashcards');
 
-  React.useEffect(() => {
+  const syncPracticeData = () => {
     void dataService.syncCoursesFromSupabase();
+    void dataService.syncTopicsFromSupabase();
+    void dataService.syncFlashcardsFromSupabase();
     void dataService.syncQuizzesFromSupabase();
     void dataService.syncQuizAttemptsFromSupabase();
+  };
+
+  React.useEffect(() => {
+    syncPracticeData();
     const unsub = dataService.subscribe(() => {
+      const latestCourses = dataService.getEnrolledCourses(dataService.getCurrentUser()?.id);
+      setSelectedCourseId((prev) =>
+        prev && latestCourses.some((c) => c.id === prev) ? prev : (latestCourses[0]?.id || ''),
+      );
       setTick(t => t + 1);
     });
     return unsub;
   }, []);
 
   const selectedCourse = enrolledCourses.find(c => c.id === selectedCourseId) || enrolledCourses[0];
-  const flashcards = dataService.getFlashcards(selectedCourse?.id);
+  const flashcards = dataService.getFlashcards(selectedCourse?.id).filter((fc) => fc.is_published !== false);
+  const flashcardsLoadState = dataService.getFlashcardsLoadState();
   const quizQuestions = dataService.getQuizQuestions(selectedCourse?.id);
   const attempts = dataService.getQuizAttempts(user?.id);
 
@@ -102,10 +111,30 @@ export const StudentPracticePage: React.FC = () => {
       {/* Active Component */}
       <div className="space-y-8">
         {mode === 'flashcards' ? (
-          <FlashcardDeck
-            flashcards={flashcards}
-            topicTitle={`${selectedCourse?.title} - Concept Drill`}
-          />
+          flashcardsLoadState.loading && flashcards.length === 0 ? (
+            <div className="dark-card bg-[#101A2D] border border-[#1F2E47] rounded-2xl p-10 text-center space-y-3">
+              <Loader2 className="w-8 h-8 text-[#00A8FF] animate-spin mx-auto" />
+              <p className="text-xs font-medium text-slate-300">Loading flashcards from Supabase...</p>
+            </div>
+          ) : flashcardsLoadState.error && flashcards.length === 0 ? (
+            <div className="dark-card bg-[#101A2D] border border-rose-500/30 rounded-2xl p-8 text-center space-y-3">
+              <AlertCircle className="w-8 h-8 text-rose-400 mx-auto" />
+              <p className="text-sm font-bold text-white">Unable to Load Flashcards</p>
+              <p className="text-xs text-slate-300">{flashcardsLoadState.error}</p>
+              <button
+                type="button"
+                onClick={() => void dataService.syncFlashcardsFromSupabase(true)}
+                className="px-4 py-2 rounded-xl bg-[#176BFF] text-white text-xs font-bold hover:opacity-90 transition"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <FlashcardDeck
+              flashcards={flashcards}
+              topicTitle={`${selectedCourse?.title || 'Enrolled Course'} - Concept Drill`}
+            />
+          )
         ) : (
           <QuizEngine
             questions={quizQuestions}

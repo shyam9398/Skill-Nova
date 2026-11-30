@@ -483,6 +483,7 @@ CREATE POLICY "Staff manage saturday resources" ON public.saturday_special_resou
 
 -- Ensure students only see released Saturday Special sessions unless Staff
 DROP POLICY IF EXISTS "Public read saturday special" ON public.saturday_special;
+DROP POLICY IF EXISTS "Read released saturday special or Staff" ON public.saturday_special;
 CREATE POLICY "Read released saturday special or Staff" ON public.saturday_special
   FOR SELECT TO anon, authenticated
   USING (
@@ -920,6 +921,7 @@ END $$;
 -- ==============================================================================
 DROP POLICY IF EXISTS "Staff manage quizzes" ON public.quizzes;
 DROP POLICY IF EXISTS "Public read quizzes" ON public.quizzes;
+DROP POLICY IF EXISTS "Read quizzes authenticated or active" ON public.quizzes;
 CREATE POLICY "Read quizzes authenticated or active" ON public.quizzes
   FOR SELECT TO authenticated
   USING (
@@ -927,6 +929,7 @@ CREATE POLICY "Read quizzes authenticated or active" ON public.quizzes
     OR status IN ('active', 'closed', 'upcoming')
   );
 
+DROP POLICY IF EXISTS "Staff write quizzes" ON public.quizzes;
 CREATE POLICY "Staff write quizzes" ON public.quizzes
   FOR ALL TO authenticated
   USING (public.is_sub_admin_or_admin(auth.uid()))
@@ -936,6 +939,7 @@ CREATE POLICY "Staff write quizzes" ON public.quizzes
 DROP POLICY IF EXISTS "Read quiz questions" ON public.quiz_questions;
 DROP POLICY IF EXISTS "Public read quiz questions" ON public.quiz_questions;
 DROP POLICY IF EXISTS "Authenticated read quiz questions" ON public.quiz_questions;
+DROP POLICY IF EXISTS "Read released quiz questions or Staff" ON public.quiz_questions;
 CREATE POLICY "Read released quiz questions or Staff" ON public.quiz_questions
   FOR SELECT TO authenticated
   USING (

@@ -44,10 +44,15 @@ export const StudentLoginPage: React.FC = () => {
   return (
     <div
       className="min-h-screen relative flex flex-col font-sans bg-cover bg-center selection:bg-[#00A3FF]/20"
-      style={{ backgroundImage: `url(${mountainJourneyImg})` }}
+      style={{
+        backgroundImage: `url(${mountainJourneyImg}), url('/mountain-journey.jpg')`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat'
+      }}
     >
-      {/* Semi-transparent dark wash with gentle blur so background image remains richly visible */}
-      <div className="absolute inset-0 bg-[#050816]/75 dark:bg-[#050816]/85 backdrop-blur-[2px] pointer-events-none" />
+      {/* Subtle translucent dark wash so scenic mountain journey background is vividly visible */}
+      <div className="absolute inset-0 bg-gradient-to-b from-[#050816]/40 via-[#050816]/20 to-[#050816]/50 dark:from-[#050816]/50 dark:via-[#050816]/30 dark:to-[#050816]/60 pointer-events-none" />
 
       {/* Top Navbar */}
       <nav className="relative z-20 h-20 border-b border-white/10 px-6 md:px-12 flex items-center justify-between bg-black/20 backdrop-blur-md login-navbar intentional-dark">

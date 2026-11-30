@@ -52,8 +52,13 @@ export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = (
     return () => window.clearTimeout(timer);
   }, [url, title, resourceType, startRange, endRange]);
 
-  const minRange = startRange || 1;
-  const maxRange = endRange || totalRange || 1;
+  const isNotes = resourceType === 'notes';
+  const effectiveStart = isNotes ? undefined : startRange;
+  const effectiveEnd = isNotes ? undefined : endRange;
+  const effectiveTotal = isNotes ? undefined : totalRange;
+
+  const minRange = effectiveStart || 1;
+  const maxRange = effectiveEnd || effectiveTotal || 1;
   const [currentSlide, setCurrentSlide] = useState<number>(minRange);
 
   useEffect(() => {
@@ -62,7 +67,7 @@ export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = (
 
   const resolved = resolveResourceUrl(url, resourceType);
 
-  const hasRangeRestriction = Boolean(startRange && endRange && (startRange > 1 || (totalRange && endRange < totalRange)));
+  const hasRangeRestriction = !isNotes && Boolean(effectiveStart && effectiveEnd && (effectiveStart > 1 || (effectiveTotal && effectiveEnd < effectiveTotal)));
 
   // Generate slide URL if applicable
   const getSlideEmbedUrl = () => {
@@ -136,12 +141,12 @@ export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = (
 
         <div className="flex items-center gap-2">
           {/* Page / Slide Range Restriction Badge */}
-          {startRange && endRange ? (
+          {hasRangeRestriction && effectiveStart && effectiveEnd ? (
             <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-bold bg-[#00A8FF]/15 text-[#00E5FF] border border-[#00A8FF]/30">
               <Lock className="w-3 h-3 text-[#00E5FF]" />
               <span>
-                Scope: {rangeUnit === 'slides' ? 'Slides' : 'Pages'} {startRange}–{endRange}
-                {totalRange ? ` of ${totalRange}` : ''}
+                Scope: {rangeUnit === 'slides' ? 'Slides' : 'Pages'} {effectiveStart}–{effectiveEnd}
+                {effectiveTotal ? ` of ${effectiveTotal}` : ''}
               </span>
             </div>
           ) : (

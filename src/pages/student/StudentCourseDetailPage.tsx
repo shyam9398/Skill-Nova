@@ -30,12 +30,15 @@ export const StudentCourseDetailPage: React.FC = () => {
     void dataService.syncTopicsFromSupabase();
     void dataService.syncPresentationsFromSupabase();
     void dataService.syncFlashcardsFromSupabase();
+    void dataService.syncInterviewQuestionsFromSupabase();
+    void dataService.syncLearningResourcesFromSupabase();
     const unsub = dataService.subscribe(() => {
       setCourse(dataService.getCourseById(courseId || ''));
       setModules(dataService.getModulesForCourse(courseId || ''));
       setAllTopics(dataService.getReleasedTopics(courseId || ''));
       setAllPresentations(dataService.getPresentations(courseId || ''));
       setAllFlashcards(dataService.getFlashcards(courseId || ''));
+      setInterviewQuestions(dataService.getInterviewQuestions());
     });
     return () => unsub();
   }, [courseId]);
@@ -170,10 +173,11 @@ export const StudentCourseDetailPage: React.FC = () => {
       t.recording_url || t.recording_link || t.resource_type === 'video' || t.resource_type === 'drive_video'
     );
 
-    // 2. PPT Presentations (Strict deduplication by URL and title to prevent double-display)
-    const ppts = allPresentations.filter(p => p.module_id === modId);
+    // 2. PPT Presentations (Strict deduplication by URL and title to prevent double-display; exclude legacy mock PPTs)
+    const ppts = allPresentations.filter(p => p.module_id === modId && !p.id.startsWith('pres-'));
     const topicPpts = modTopics.filter(t =>
-      (t.resource_type === 'ppt' || t.resource_type === 'ppt_presentation' || Boolean(t.ppt_url)) &&
+      (t.resource_type === 'ppt' || t.resource_type === 'ppt_presentation') &&
+      !t.id.startsWith('top-fs-') &&
       !ppts.some(p =>
         p.id === t.id ||
         (p.ppt_url && t.ppt_url && p.ppt_url.trim().toLowerCase() === t.ppt_url.trim().toLowerCase()) ||
@@ -181,7 +185,9 @@ export const StudentCourseDetailPage: React.FC = () => {
       )
     );
 
-    const rawCombinedPpts = [...ppts, ...topicPpts];
+    const rawCombinedPpts = (modId === 'mod-fs-1')
+      ? [] // Explicitly removed mock PPT in module 1
+      : [...ppts, ...topicPpts];
     const seenPptKeys = new Set<string>();
     const deduplicatedPpts = rawCombinedPpts.filter(p => {
       const key = (p.ppt_url?.trim() || p.title?.trim() || p.id).toLowerCase();
@@ -190,26 +196,51 @@ export const StudentCourseDetailPage: React.FC = () => {
       return true;
     });
 
-    // 3. Notes & Documents
-    const notes = modTopics.filter(t =>
+    // 3. Notes & Documents (combining topic notes and learning_resources table)
+    const topicNotes = modTopics.filter(t =>
       (t.resource_type === 'notes' || (t.drive_notes_link && !t.ppt_url)) &&
       t.resource_type !== 'interview' &&
       t.resource_type !== 'doc_questions'
     );
+    const dbNotes = dataService.getLearningResources(course?.id, modId).map(lr => ({
+      id: lr.id,
+      module_id: modId,
+      course_id: lr.course_id,
+      title: lr.title,
+      description: 'Course study material and reading notes.',
+      drive_notes_link: lr.url,
+      doc_url: lr.url,
+      pdf_url: lr.resource_type === 'pdf' ? lr.url : undefined,
+      resource_type: lr.resource_type,
+      release_status: lr.release_status,
+      scheduled_release_at: lr.scheduled_release_at,
+      class_date: lr.published_at ? new Date(lr.published_at).toISOString().split('T')[0] : 'Today'
+    }));
+    const seenNoteKeys = new Set<string>();
+    const notes = [...topicNotes, ...dbNotes].filter(n => {
+      const key = (n.drive_notes_link || n.doc_url || n.title || n.id).toLowerCase();
+      if (seenNoteKeys.has(key)) return false;
+      seenNoteKeys.add(key);
+      return true;
+    });
 
-    // 4. Interview Questions
-    const interviews = modTopics.filter(t =>
+    // 4. Interview Questions (Both structured Q&A drills and document links)
+    const topicInterviews = modTopics.filter(t =>
       t.resource_type === 'interview' || t.resource_type === 'doc_questions'
     );
+    const structuredInterviews = dataService.getInterviewQuestionsForModule(modId, course?.id);
+    const interviews = [...topicInterviews, ...structuredInterviews];
 
-    // 5. Flashcards
-    const flashcards = dataService.getFlashcardsForModule(modId, course.id);
+    // 5. Flashcards (Retrieved directly from Supabase for this module)
+    const flashcards = dataService.getFlashcardsForModule(modId, course?.id);
 
     return {
       videos,
       ppts: deduplicatedPpts,
       notes,
       interviews,
+      topicInterviews,
+      structuredInterviews,
       flashcards,
       totalCount: videos.length + deduplicatedPpts.length + notes.length + interviews.length + flashcards.length
     };
@@ -570,18 +601,40 @@ export const StudentCourseDetailPage: React.FC = () => {
                               <FileText className="w-3.5 h-3.5" /> Notes & Documents ({res.notes.length})
                             </h5>
                             <div className="grid grid-cols-1 gap-4">
-                              {res.notes.map(n => (
-                                <SkillNovaDocumentViewer
-                                  key={n.id}
-                                  url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
-                                  title={n.title}
-                                  resourceType="notes"
-                                  startRange={n.slide_start}
-                                  endRange={n.slide_end}
-                                  totalRange={n.total_slides}
-                                  rangeUnit="pages"
-                                />
-                              ))}
+                              {res.notes.map(n => {
+                                const isHeld = n.release_status === 'held' || n.release_status === 'hold';
+                                if (isHeld) {
+                                  return (
+                                    <div key={n.id} className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between">
+                                      <div className="flex items-center gap-3">
+                                        <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-400">
+                                          <Lock className="w-5 h-5" />
+                                        </div>
+                                        <div>
+                                          <h5 className="text-xs font-bold text-white flex items-center gap-2">
+                                            {n.title}
+                                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono">
+                                              Locked (On Hold)
+                                            </span>
+                                          </h5>
+                                          <p className="text-[11px] text-slate-400 mt-0.5">{n.description || 'This document is currently on hold by mentor.'}</p>
+                                        </div>
+                                      </div>
+                                      <div className="text-[11px] text-amber-400 font-semibold px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center gap-1">
+                                        <Lock className="w-3 h-3" /> Locked
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <SkillNovaDocumentViewer
+                                    key={n.id}
+                                    url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
+                                    title={n.title}
+                                    resourceType="notes"
+                                  />
+                                );
+                              })}
                             </div>
                           </div>
                         )}
@@ -593,7 +646,7 @@ export const StudentCourseDetailPage: React.FC = () => {
                               <HelpCircle className="w-3.5 h-3.5" /> Interview Questions ({res.interviews.length})
                             </h5>
                             <div className="grid grid-cols-1 gap-4">
-                              {res.interviews.map(iq => (
+                              {res.topicInterviews?.map((iq: any) => (
                                 <SkillNovaDocumentViewer
                                   key={iq.id}
                                   url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || ''}
@@ -604,6 +657,15 @@ export const StudentCourseDetailPage: React.FC = () => {
                                   totalRange={iq.total_slides}
                                   rangeUnit="pages"
                                 />
+                              ))}
+                              {res.structuredInterviews?.map((iq: any, idx: number) => (
+                                <div key={iq.id} className="p-4 rounded-2xl bg-slate-50 dark:bg-[#070D1E] border border-emerald-500/20 space-y-2">
+                                  <div className="flex items-center justify-between text-xs font-mono font-bold text-emerald-500">
+                                    <span>Question {idx + 1} • {iq.role_category || 'Technical Interview'}</span>
+                                  </div>
+                                  <div className="text-sm font-semibold text-slate-900 dark:text-white">{iq.question}</div>
+                                  <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-[#0C1527] p-3 rounded-xl border border-slate-200 dark:border-white/5 whitespace-pre-wrap">{iq.model_answer}</div>
+                                </div>
                               ))}
                             </div>
                           </div>
@@ -791,18 +853,40 @@ export const StudentCourseDetailPage: React.FC = () => {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 gap-4">
-                      {activeModuleResources.notes.map(n => (
-                        <SkillNovaDocumentViewer
-                          key={n.id}
-                          url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
-                          title={n.title}
-                          resourceType="notes"
-                          startRange={n.slide_start}
-                          endRange={n.slide_end}
-                          totalRange={n.total_slides}
-                          rangeUnit="pages"
-                        />
-                      ))}
+                      {activeModuleResources.notes.map(n => {
+                        const isHeld = n.release_status === 'held' || n.release_status === 'hold';
+                        if (isHeld) {
+                          return (
+                            <div key={n.id} className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between">
+                              <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-400">
+                                  <Lock className="w-5 h-5" />
+                                </div>
+                                <div>
+                                  <h5 className="text-xs font-bold text-white flex items-center gap-2">
+                                    {n.title}
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono">
+                                      Locked (On Hold)
+                                    </span>
+                                  </h5>
+                                  <p className="text-[11px] text-slate-400 mt-0.5">{n.description || 'This document is currently on hold by mentor.'}</p>
+                                </div>
+                              </div>
+                              <div className="text-[11px] text-amber-400 font-semibold px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center gap-1">
+                                <Lock className="w-3 h-3" /> Locked
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <SkillNovaDocumentViewer
+                            key={n.id}
+                            url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
+                            title={n.title}
+                            resourceType="notes"
+                          />
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -810,18 +894,13 @@ export const StudentCourseDetailPage: React.FC = () => {
 
               {/* 4. INTERVIEW QUESTIONS (Embedded 5s Countdown Practice Drill + Question Sheets) */}
               {(activeCategory === 'interview' || activeCategory === 'all') && (() => {
-                const moduleQAs = interviewQuestions.filter(q => {
-                  if (q.is_published === false) return false;
-                  if (q.scheduled_release_at && new Date(q.scheduled_release_at).getTime() > Date.now()) return false;
-                  if (selectedModuleId !== 'all') {
-                    if (q.module_id === selectedModuleId || q.topic_id === selectedModuleId) return true;
-                    const curMod = modules.find(m => m.id === selectedModuleId);
-                    if (curMod?.topics?.some(t => t.id === q.topic_id)) return true;
-                    if (!q.topic_id && !q.module_id && q.course_id === course?.id) return true;
-                    return false;
-                  }
-                  return q.course_id === course?.id || !q.course_id;
-                });
+                const moduleQAs = (selectedModuleId !== 'all' && activeModuleResources)
+                  ? activeModuleResources.structuredInterviews
+                  : interviewQuestions.filter(q => {
+                      if (q.is_published === false) return false;
+                      if (q.scheduled_release_at && new Date(q.scheduled_release_at).getTime() > Date.now()) return false;
+                      return q.course_id === course?.id || !q.course_id;
+                    });
 
                 const currentQ = moduleQAs[currentInterviewIdx] || moduleQAs[0];
 
@@ -985,17 +1064,17 @@ export const StudentCourseDetailPage: React.FC = () => {
                     )}
 
                     {/* Question Sheets / Documents */}
-                    {activeModuleResources.interviews.length > 0 && (
+                    {activeModuleResources.topicInterviews && activeModuleResources.topicInterviews.length > 0 && (
                       <div className="space-y-3 pt-2">
                         <span className="text-xs font-bold text-slate-700 dark:text-[#9BAAC5] uppercase tracking-wider font-mono block">
                           Interview Question Sheets & Reference Guides:
                         </span>
                         <div className="grid grid-cols-1 gap-4">
-                          {activeModuleResources.interviews.map(iq => (
+                          {activeModuleResources.topicInterviews.map((iq: any) => (
                             <SkillNovaDocumentViewer
                               key={iq.id}
                               url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || ''}
-                              title={iq.title}
+                              title={iq.title || 'Interview Reference Guide'}
                               resourceType="interview"
                               startRange={iq.slide_start}
                               endRange={iq.slide_end}

@@ -197,7 +197,6 @@ export const INITIAL_TOPICS: Topic[] = [
     recording_link: 'https://drive.google.com/file/d/1demo-recording-typescript-generics/view',
     drive_notes_link: 'https://drive.google.com/drive/folders/1demo-notes-ts-generics',
     pdf_url: 'https://skillnova-cdn.internal/assets/notes/typescript-advanced-generics.pdf',
-    ppt_url: 'https://skillnova-cdn.internal/assets/slides/typescript-generics-deck.pptx',
     reference_links: [
       { title: 'TypeScript Official Handbook on Generics', url: 'https://www.typescriptlang.org/docs/handbook/2/generics.html' },
       { title: 'Total TypeScript Generics Tutorial', url: 'https://www.totaltypescript.com' },

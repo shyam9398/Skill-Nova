@@ -142,9 +142,9 @@ export interface PresentationSlideAllocation {
 
   sub_module_id: string;
 
-  start_slide: number;
+  start_slide?: number;
 
-  end_slide: number;
+  end_slide?: number;
 
   release_status: "released" | "locked" | "scheduled";
 
@@ -176,13 +176,43 @@ export interface Presentation {
 
   ppt_url?: string;
 
-  total_slides: number;
+  total_slides?: number;
 
   uploaded_by?: string;
 
   created_at?: string;
 
+  release_status?: 'released' | 'held' | 'hold' | 'on_hold' | 'scheduled' | 'published' | 'pending' | 'draft';
+
+  is_published?: boolean;
+
+  scheduled_release_at?: string;
+
+  released_at?: string;
+
+  published_at?: string;
+
+  updated_at?: string;
+
   allocations?: PresentationSlideAllocation[];
+}
+
+export interface DbLearningResource {
+  id: string;
+  topic_id: string;
+  course_id: string;
+  module_id?: string;
+  title: string;
+  resource_type: string;
+  url: string;
+  is_external?: boolean;
+  file_size_bytes?: number;
+  published_at?: string;
+  release_status?: 'released' | 'held' | 'hold' | 'on_hold' | 'scheduled' | 'published' | 'pending' | 'draft';
+  scheduled_release_at?: string;
+  released_at?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Topic {
@@ -236,7 +266,7 @@ export interface Topic {
 
   status?: "completed" | "in_progress" | "locked" | "published";
 
-  release_status?: "draft" | "held" | "scheduled" | "released" | "archived";
+  release_status?: "draft" | "held" | "hold" | "scheduled" | "pending" | "released" | "published" | "active" | "archived";
 
   release_mode?: "immediate" | "scheduled";
 
@@ -247,6 +277,8 @@ export interface Topic {
   published_at?: string;
 
   released_by?: string;
+
+  updated_at?: string;
 
   resource_category?: string;
 
@@ -334,9 +366,21 @@ export interface LearningResource {
 
   pdfUrl?: string;
 
+  pptUrl?: string;
+
+  resourceType?: string;
+
+  isHeld?: boolean;
+
+  scheduledAt?: string;
+
+  releaseStatus?: string;
+
   hasRecording: boolean;
 
   hasNotes: boolean;
+
+  hasPpt?: boolean;
 }
 
 export type SaturdaySpecialSession = SaturdaySpecial;
@@ -353,12 +397,16 @@ export interface Flashcard {
   difficulty?: "easy" | "medium" | "hard";
   source_ref?: string;
   is_published?: boolean;
-  release_status?: 'released' | 'held' | 'hold' | 'scheduled';
+  release_status?: 'released' | 'held' | 'hold' | 'scheduled' | 'published' | 'pending' | 'draft';
   scheduled_release_at?: string;
   released_at?: string;
+  published_at?: string;
+  created_at?: string;
+  updated_at?: string;
+  title?: string;
+  description?: string;
   order_index?: number;
   set_title?: string;
-  created_at?: string;
 }
 
 export interface QuizQuestionItem {
@@ -588,10 +636,15 @@ export interface InterviewQuestion {
   sourceCitation?: string;
   difficulty?: "easy" | "medium" | "hard";
   is_published?: boolean;
-  release_status?: 'released' | 'held' | 'hold' | 'scheduled';
+  release_status?: 'released' | 'held' | 'hold' | 'scheduled' | 'published' | 'pending' | 'draft';
   scheduled_release_at?: string;
   released_at?: string;
+  published_at?: string;
   created_at?: string;
+  updated_at?: string;
+  title?: string;
+  description?: string;
+  doc_url?: string;
 }
 
 export interface AIGenerationJob {

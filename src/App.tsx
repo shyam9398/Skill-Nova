@@ -45,6 +45,7 @@ import { StudentOpportunitiesPage } from './pages/student/StudentOpportunitiesPa
 import { StudentSaturdaySpecialPage } from './pages/student/StudentSaturdaySpecialPage';
 import { StudentInterviewPrepPage } from './pages/student/StudentInterviewPrepPage';
 import { StudentPracticePage } from './pages/student/StudentPracticePage';
+import { StudentResourcesFeedPage } from './pages/student/StudentResourcesFeedPage';
 
 export function App() {
   return (
@@ -112,8 +113,7 @@ export function App() {
               <Route path="pathfinders" element={<PathfindersPage />} />
               <Route path="notifications" element={<StudentNotificationsPage />} />
               <Route path="profile" element={<StudentProfilePage />} />
-              {/* Redirect legacy separate learning resources to courses workspace per Section 6 */}
-              <Route path="resources" element={<Navigate to="/student/courses" replace />} />
+              <Route path="resources" element={<StudentResourcesFeedPage />} />
             </Route>
 
           {/* Fallback */}

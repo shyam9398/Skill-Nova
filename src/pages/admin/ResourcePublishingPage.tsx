@@ -1,13 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import {
-  UploadCloud, Video, Presentation, FileText, HelpCircle,
+  UploadCloud, Video, Presentation as PresentationIcon, FileText, HelpCircle,
   Layers, CheckCircle2, AlertCircle, Clock, Trash2, Edit3,
   Calendar, Eye, Play, Sparkles, Plus, X, Check, Save,
-  ChevronRight, RefreshCw, Lock, ShieldCheck, AlertTriangle, BookOpen
+  ChevronRight, RefreshCw, Lock, ShieldCheck, AlertTriangle, BookOpen,
+  Search, Filter, ExternalLink, FileCode, ArrowUpDown, ChevronDown
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 import { resolveResourceUrl } from '../../utils/resourceUrlResolver';
-import type { Course, CourseModule, CourseSubModule, Topic, Flashcard } from '../../types';
+import { SkillNovaDocumentViewer } from '../../components/resource/SkillNovaDocumentViewer';
+import { storageService } from '../../services/storageService';
+import type { Course, CourseModule, CourseSubModule, Topic, Flashcard, Presentation, DbLearningResource, InterviewQuestion } from '../../types';
 
 export type ResourceType = 'video' | 'ppt' | 'notes' | 'interview' | 'flashcards';
 
@@ -33,23 +36,32 @@ export const ResourcePublishingPage: React.FC = () => {
   // 1. Video URL
   const [videoUrl, setVideoUrl] = useState('');
 
-  // 2. PPT Presentation URL & Slide Restrictions
+  // 2. PPT Presentation URL (Slide restrictions completely removed)
   const [pptUrl, setPptUrl] = useState('');
-  const [pptTotalSlides, setPptTotalSlides] = useState(60);
-  const [pptSlideStart, setPptSlideStart] = useState(1);
-  const [pptSlideEnd, setPptSlideEnd] = useState(20);
 
-  // 3. Notes & Documents URL & Page Restrictions
+  // 3. Notes & Documents URL (Page restrictions completely removed)
   const [notesDocUrl, setNotesDocUrl] = useState('');
-  const [notesTotalPages, setNotesTotalPages] = useState(30);
-  const [notesPageStart, setNotesPageStart] = useState(1);
-  const [notesPageEnd, setNotesPageEnd] = useState(15);
 
-  // 4. Interview Questions URL & Page Restrictions
+  // 4. Interview Questions URL
   const [interviewDocUrl, setInterviewDocUrl] = useState('');
-  const [interviewTotalPages, setInterviewTotalPages] = useState(25);
-  const [interviewPageStart, setInterviewPageStart] = useState(1);
-  const [interviewPageEnd, setInterviewPageEnd] = useState(10);
+
+  // Resource Management List Filter & Preview State
+  const [listCategoryFilter, setListCategoryFilter] = useState<'all' | 'ppt' | 'notes' | 'interview' | 'flashcards' | 'video'>('all');
+  const [listStatusFilter, setListStatusFilter] = useState<'all' | 'published' | 'scheduled' | 'pending' | 'draft'>('all');
+  const [listSearchQuery, setListSearchQuery] = useState('');
+  const [previewModalResource, setPreviewModalResource] = useState<{
+    type: 'video' | 'ppt' | 'notes' | 'interview' | 'flashcards';
+    title: string;
+    url?: string;
+    description?: string;
+    role?: string;
+    question?: string;
+    answer?: string;
+    difficulty?: string;
+    totalSlides?: number;
+    slideStart?: number;
+    slideEnd?: number;
+  } | null>(null);
 
   // Multi-card Flashcards State (Requirement 5)
   const [flashcardItems, setFlashcardItems] = useState<Array<{ id: string; question: string; answer: string; difficulty: 'easy' | 'medium' | 'hard' }>>([
@@ -83,6 +95,12 @@ export const ResourcePublishingPage: React.FC = () => {
   const [editIqQuestion, setEditIqQuestion] = useState('');
   const [editIqAnswer, setEditIqAnswer] = useState('');
   const [editIqRole, setEditIqRole] = useState('');
+  const [editIqReleaseAction, setEditIqReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editIqScheduleDate, setEditIqScheduleDate] = useState('');
+  const [editIqScheduleHour, setEditIqScheduleHour] = useState('10');
+  const [editIqScheduleMinute, setEditIqScheduleMinute] = useState('00');
+  const [editIqSchedulePeriod, setEditIqSchedulePeriod] = useState<'AM' | 'PM'>('AM');
+  const [previewFlipped, setPreviewFlipped] = useState(false);
 
   // Release / Hold Scheduling management in Asia/Kolkata (IST)
   const [releaseAction, setReleaseAction] = useState<'release' | 'hold'>('release');
@@ -110,12 +128,63 @@ export const ResourcePublishingPage: React.FC = () => {
   const [quickModuleTitle, setQuickModuleTitle] = useState('');
   const [quickModuleDesc, setQuickModuleDesc] = useState('');
 
+  // Dedicated persistent arrays from Supabase tables
+  const [existingPresentations, setExistingPresentations] = useState<Presentation[]>([]);
+  const [existingLearningResources, setExistingLearningResources] = useState<DbLearningResource[]>([]);
+
+  // PPT File & Slides State
+  const [pptFile, setPptFile] = useState<File | null>(null);
+  const [pptTotalSlides, setPptTotalSlides] = useState('10');
+  const [isUploadingPpt, setIsUploadingPpt] = useState(false);
+
+  // Notes File & Type State
+  const [notesFile, setNotesFile] = useState<File | null>(null);
+  const [notesResourceType, setNotesResourceType] = useState<'notes' | 'pdf' | 'document'>('notes');
+  const [isUploadingNotes, setIsUploadingNotes] = useState(false);
+
+  // Quick Topic Creation for Notes when module has 0 topics
+  const [newTopicTitle, setNewTopicTitle] = useState('');
+  const [isCreatingTopic, setIsCreatingTopic] = useState(false);
+
+  // Edit Presentation State
+  const [editingPresentation, setEditingPresentation] = useState<Presentation | null>(null);
+  const [editPresTitle, setEditPresTitle] = useState('');
+  const [editPresDesc, setEditPresDesc] = useState('');
+  const [editPresUrl, setEditPresUrl] = useState('');
+  const [editPresTotalSlides, setEditPresTotalSlides] = useState(10);
+  const [editPresReleaseAction, setEditPresReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editPresScheduleDate, setEditPresScheduleDate] = useState('');
+  const [editPresScheduleHour, setEditPresScheduleHour] = useState('10');
+  const [editPresScheduleMinute, setEditPresScheduleMinute] = useState('00');
+  const [editPresSchedulePeriod, setEditPresSchedulePeriod] = useState<'AM' | 'PM'>('AM');
+
+  // Edit Learning Resource State
+  const [editingLearningResource, setEditingLearningResource] = useState<DbLearningResource | null>(null);
+  const [editLrTitle, setEditLrTitle] = useState('');
+  const [editLrUrl, setEditLrUrl] = useState('');
+  const [editLrResourceType, setEditLrResourceType] = useState<'notes' | 'pdf' | 'document'>('notes');
+  const [editLrReleaseAction, setEditLrReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editLrScheduleDate, setEditLrScheduleDate] = useState('');
+  const [editLrScheduleHour, setEditLrScheduleHour] = useState('10');
+  const [editLrScheduleMinute, setEditLrScheduleMinute] = useState('00');
+  const [editLrSchedulePeriod, setEditLrSchedulePeriod] = useState<'AM' | 'PM'>('AM');
+
+  // Delete Confirmation Modal State
+  const [deletingItem, setDeletingItem] = useState<{
+    id: string;
+    title: string;
+    type: string;
+    sourceType?: 'presentation' | 'learning_resource' | 'topic' | 'flashcard' | 'interview';
+  } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   useEffect(() => {
     void dataService.syncCoursesFromSupabase();
     void dataService.syncModulesFromSupabase();
     void dataService.syncSubModulesFromSupabase();
     void dataService.syncTopicsFromSupabase();
     void dataService.syncPresentationsFromSupabase();
+    void dataService.syncLearningResourcesFromSupabase();
     void dataService.syncFlashcardsFromSupabase();
     void dataService.syncInterviewQuestionsFromSupabase();
     loadData();
@@ -125,7 +194,16 @@ export const ResourcePublishingPage: React.FC = () => {
 
   // Modal background scroll lock & escape listener (Requirement 1)
   useEffect(() => {
-    const isAnyModalOpen = Boolean(editingTopic || editingFlashcard || editingInterview || showQuickAddModule);
+    const isAnyModalOpen = Boolean(
+      editingTopic ||
+      editingFlashcard ||
+      editingInterview ||
+      editingPresentation ||
+      editingLearningResource ||
+      deletingItem ||
+      showQuickAddModule ||
+      previewModalResource
+    );
     if (isAnyModalOpen) {
       document.body.style.overflow = 'hidden';
       const handleKeyDown = (e: KeyboardEvent) => {
@@ -133,7 +211,11 @@ export const ResourcePublishingPage: React.FC = () => {
           setEditingTopic(null);
           setEditingFlashcard(null);
           setEditingInterview(null);
+          setEditingPresentation(null);
+          setEditingLearningResource(null);
+          setDeletingItem(null);
           setShowQuickAddModule(false);
+          setPreviewModalResource(null);
         }
       };
       window.addEventListener('keydown', handleKeyDown);
@@ -144,7 +226,7 @@ export const ResourcePublishingPage: React.FC = () => {
     } else {
       document.body.style.overflow = 'unset';
     }
-  }, [editingTopic, editingFlashcard, editingInterview, showQuickAddModule]);
+  }, [editingTopic, editingFlashcard, editingInterview, editingPresentation, editingLearningResource, deletingItem, showQuickAddModule, previewModalResource]);
 
   const loadData = () => {
     const list = dataService.getCoursesForCurrentUser();
@@ -180,6 +262,16 @@ export const ResourcePublishingPage: React.FC = () => {
       prev && scopedTopics.some((t) => t.id === prev) ? prev : (scopedTopics[0]?.id || ''),
     );
 
+    const allPresentations = dataService.getAllAdminPresentations();
+    setExistingPresentations(
+      activeCourseId ? allPresentations.filter(p => !p.course_id || p.course_id === activeCourseId) : allPresentations
+    );
+
+    const allLearningResources = dataService.getAllAdminLearningResources();
+    setExistingLearningResources(
+      activeCourseId ? allLearningResources.filter(r => !r.course_id || r.course_id === activeCourseId) : allLearningResources
+    );
+
     const allCards = dataService.getFlashcards();
     setExistingFlashcards(
       activeCourseId
@@ -192,6 +284,516 @@ export const ResourcePublishingPage: React.FC = () => {
         ? allIqs.filter((iq) => !iq.course_id || iq.course_id === activeCourseId)
         : allIqs,
     );
+  };
+
+  const formatISTDateTime = (isoString?: string) => {
+    if (!isoString) return { date: '—', time: '—', full: '—' };
+    try {
+      const d = new Date(isoString);
+      if (isNaN(d.getTime())) return { date: '—', time: '—', full: '—' };
+      const dateStr = d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+      const timeStr = d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true });
+      return { date: dateStr, time: timeStr, full: `${dateStr}, ${timeStr}` };
+    } catch {
+      return { date: '—', time: '—', full: '—' };
+    }
+  };
+
+  const allUnifiedResources = React.useMemo(() => {
+    const items: Array<{
+      id: string;
+      courseId?: string;
+      moduleId?: string;
+      title: string;
+      category: 'ppt' | 'notes' | 'interview' | 'flashcards' | 'video';
+      description: string;
+      urlOrPreview: string;
+      releaseStatus: 'published' | 'scheduled' | 'pending' | 'draft';
+      scheduledAt?: string;
+      createdAt?: string;
+      updatedAt?: string;
+      sourceType: 'presentation' | 'learning_resource' | 'topic' | 'flashcard' | 'interview';
+      raw: any;
+    }> = [];
+
+    // 1. PPT Presentations (public.presentations table)
+    existingPresentations.forEach(p => {
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      if (p.release_status === 'scheduled' || (p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() > Date.now() && !p.is_published)) {
+        status = 'scheduled';
+      } else if (p.release_status === 'held' || p.release_status === 'hold' || p.release_status === 'on_hold' || p.release_status === 'pending') {
+        status = 'pending';
+      } else if (p.release_status === 'draft') {
+        status = 'draft';
+      } else if (p.release_status === 'released' || p.release_status === 'published' || p.is_published) {
+        status = 'published';
+      }
+
+      items.push({
+        id: p.id,
+        courseId: p.course_id,
+        moduleId: p.module_id,
+        title: p.title || 'Untitled Presentation',
+        category: 'ppt',
+        description: p.description || `${p.total_slides || 1} slides presentation`,
+        urlOrPreview: p.ppt_url || '',
+        releaseStatus: status,
+        scheduledAt: p.scheduled_release_at,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at || p.created_at,
+        sourceType: 'presentation',
+        raw: p
+      });
+    });
+
+    // 2. Notes & PDF Documents (public.learning_resources table)
+    existingLearningResources.forEach(lr => {
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      if (lr.release_status === 'scheduled' || (lr.scheduled_release_at && new Date(lr.scheduled_release_at).getTime() > Date.now() && lr.release_status !== 'released')) {
+        status = 'scheduled';
+      } else if (lr.release_status === 'held' || lr.release_status === 'hold' || lr.release_status === 'on_hold' || lr.release_status === 'pending') {
+        status = 'pending';
+      } else if (lr.release_status === 'draft') {
+        status = 'draft';
+      } else {
+        status = 'published';
+      }
+
+      items.push({
+        id: lr.id,
+        courseId: lr.course_id,
+        moduleId: lr.module_id,
+        title: lr.title || 'Untitled Notes',
+        category: 'notes',
+        description: `Resource type: ${lr.resource_type.toUpperCase()}${lr.file_size_bytes ? ` • ${(lr.file_size_bytes / 1024).toFixed(1)} KB` : ''}`,
+        urlOrPreview: lr.url || '',
+        releaseStatus: status,
+        scheduledAt: lr.scheduled_release_at,
+        createdAt: lr.created_at || lr.published_at,
+        updatedAt: lr.updated_at || lr.created_at || lr.published_at,
+        sourceType: 'learning_resource',
+        raw: lr
+      });
+    });
+
+    // 3. Topics (Video and other legacy topic-based resources, avoiding duplicate PPTs/Notes)
+    existingResources.forEach(t => {
+      // Skip topic if already present in presentations or learning_resources tables
+      if (t.resource_type === 'ppt' && existingPresentations.some(p => p.id === t.id || (p.ppt_url && t.ppt_url && p.ppt_url === t.ppt_url))) return;
+      if (t.resource_type === 'notes' && existingLearningResources.some(lr => lr.id === t.id || (lr.url && t.drive_notes_link && lr.url === t.drive_notes_link))) return;
+
+      let cat: 'ppt' | 'notes' | 'interview' | 'video' = 'notes';
+      if (t.resource_type === 'video' || t.recording_link) cat = 'video';
+      else if (t.resource_type === 'ppt' || t.ppt_url) cat = 'ppt';
+      else if (t.resource_type === 'interview') cat = 'interview';
+      else cat = 'notes';
+
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      if (t.release_status === 'scheduled' || (t.scheduled_release_at && new Date(t.scheduled_release_at).getTime() > Date.now() && t.release_status !== 'released' && t.release_status !== 'published')) {
+        status = 'scheduled';
+      } else if (t.release_status === 'held' || t.release_status === 'hold' || t.release_status === 'pending') {
+        status = 'pending';
+      } else if (t.release_status === 'draft') {
+        status = 'draft';
+      } else if (t.release_status === 'released' || t.release_status === 'published' || t.release_status === 'active' || t.is_published) {
+        status = 'published';
+      }
+
+      const preview = t.recording_link || t.ppt_url || t.drive_notes_link || t.doc_url || '';
+      items.push({
+        id: t.id,
+        courseId: t.course_id,
+        moduleId: t.module_id,
+        title: t.title || 'Untitled Resource',
+        category: cat,
+        description: t.description || 'No description provided.',
+        urlOrPreview: preview,
+        releaseStatus: status,
+        scheduledAt: t.scheduled_release_at,
+        createdAt: t.created_at,
+        updatedAt: t.updated_at || t.created_at,
+        sourceType: 'topic',
+        raw: t
+      });
+    });
+
+    // 4. Flashcards
+    existingFlashcards.forEach(fc => {
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      if (fc.release_status === 'scheduled' || (fc.scheduled_release_at && new Date(fc.scheduled_release_at).getTime() > Date.now() && !fc.is_published)) {
+        status = 'scheduled';
+      } else if (fc.release_status === 'held' || fc.release_status === 'hold' || fc.release_status === 'pending') {
+        status = 'pending';
+      } else if (fc.release_status === 'draft') {
+        status = 'draft';
+      } else if (fc.release_status === 'released' || fc.release_status === 'published' || fc.release_status === 'active' || fc.is_published) {
+        status = 'published';
+      }
+
+      items.push({
+        id: fc.id,
+        courseId: fc.course_id,
+        moduleId: fc.module_id,
+        title: fc.title || (fc.question ? `Q: ${fc.question.slice(0, 50)}...` : 'Flashcard'),
+        category: 'flashcards',
+        description: fc.question || '',
+        urlOrPreview: fc.answer || '',
+        releaseStatus: status,
+        scheduledAt: fc.scheduled_release_at,
+        createdAt: fc.created_at,
+        updatedAt: fc.updated_at || fc.created_at,
+        sourceType: 'flashcard',
+        raw: fc
+      });
+    });
+
+    // 5. Interview Questions
+    existingInterviews.forEach(iq => {
+      let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
+      if (iq.release_status === 'scheduled' || (iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() > Date.now() && !iq.is_published)) {
+        status = 'scheduled';
+      } else if (iq.release_status === 'held' || iq.release_status === 'hold' || iq.release_status === 'pending') {
+        status = 'pending';
+      } else if (iq.release_status === 'draft') {
+        status = 'draft';
+      } else if (iq.release_status === 'released' || iq.release_status === 'published' || iq.release_status === 'active' || iq.is_published !== false) {
+        status = 'published';
+      }
+
+      items.push({
+        id: iq.id,
+        courseId: iq.course_id,
+        moduleId: iq.module_id,
+        title: iq.title || (iq.question ? `Q: ${iq.question.slice(0, 50)}...` : 'Interview Question'),
+        category: 'interview',
+        description: iq.question || '',
+        urlOrPreview: iq.model_answer || iq.answer || iq.doc_url || '',
+        releaseStatus: status,
+        scheduledAt: iq.scheduled_release_at,
+        createdAt: iq.created_at,
+        updatedAt: iq.updated_at || iq.created_at,
+        sourceType: 'interview',
+        raw: iq
+      });
+    });
+
+    return items.sort((a, b) => {
+      const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+      const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+      return timeB - timeA;
+    });
+  }, [existingPresentations, existingLearningResources, existingResources, existingFlashcards, existingInterviews]);
+
+  const filteredUnifiedResources = React.useMemo(() => {
+    return allUnifiedResources.filter(item => {
+      if (listCategoryFilter !== 'all' && item.category !== listCategoryFilter) return false;
+      if (listStatusFilter !== 'all' && item.releaseStatus !== listStatusFilter) return false;
+      if (listSearchQuery.trim()) {
+        const q = listSearchQuery.toLowerCase();
+        const matchTitle = item.title.toLowerCase().includes(q);
+        const matchDesc = item.description.toLowerCase().includes(q);
+        const matchCat = item.category.toLowerCase().includes(q);
+        const matchUrl = item.urlOrPreview.toLowerCase().includes(q);
+        if (!matchTitle && !matchDesc && !matchCat && !matchUrl) return false;
+      }
+      return true;
+    });
+  }, [allUnifiedResources, listCategoryFilter, listStatusFilter, listSearchQuery]);
+
+  const openEditModalForResource = (item: typeof allUnifiedResources[0]) => {
+    if (item.sourceType === 'presentation') {
+      const p = item.raw as Presentation;
+      setEditingPresentation(p);
+      setEditPresTitle(p.title || '');
+      setEditPresDesc(p.description || '');
+      setEditPresUrl(p.ppt_url || '');
+      setEditPresTotalSlides(p.total_slides || 10);
+      const isScheduled = p.release_status === 'scheduled';
+      const isHeld = p.release_status === 'held' || p.release_status === 'hold' || p.release_status === 'on_hold';
+      const live = p.release_status === 'released' || p.release_status === 'published' || (p.is_published && !isHeld && !isScheduled);
+      setEditPresReleaseAction(live ? 'release' : 'hold');
+      if (p.scheduled_release_at) {
+        try {
+          const istStr = new Date(p.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+          const istD = new Date(istStr);
+          const yyyy = istD.getFullYear();
+          const mm = String(istD.getMonth() + 1).padStart(2, '0');
+          const dd = String(istD.getDate()).padStart(2, '0');
+          setEditPresScheduleDate(`${yyyy}-${mm}-${dd}`);
+          let h = istD.getHours();
+          const period = h >= 12 ? 'PM' : 'AM';
+          h = h % 12 || 12;
+          setEditPresScheduleHour(String(h).padStart(2, '0'));
+          setEditPresScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
+          setEditPresSchedulePeriod(period);
+        } catch {
+          setEditPresScheduleDate(new Date().toISOString().split('T')[0]);
+        }
+      } else {
+        setEditPresScheduleDate(new Date().toISOString().split('T')[0]);
+      }
+    } else if (item.sourceType === 'learning_resource') {
+      const lr = item.raw as DbLearningResource;
+      setEditingLearningResource(lr);
+      setEditLrTitle(lr.title || '');
+      setEditLrUrl(lr.url || '');
+      setEditLrResourceType((lr.resource_type as any) || 'notes');
+      const isScheduled = lr.release_status === 'scheduled';
+      const isHeld = lr.release_status === 'held' || lr.release_status === 'hold' || lr.release_status === 'on_hold';
+      const live = !isHeld && !isScheduled;
+      setEditLrReleaseAction(live ? 'release' : 'hold');
+      if (lr.scheduled_release_at) {
+        try {
+          const istStr = new Date(lr.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+          const istD = new Date(istStr);
+          const yyyy = istD.getFullYear();
+          const mm = String(istD.getMonth() + 1).padStart(2, '0');
+          const dd = String(istD.getDate()).padStart(2, '0');
+          setEditLrScheduleDate(`${yyyy}-${mm}-${dd}`);
+          let h = istD.getHours();
+          const period = h >= 12 ? 'PM' : 'AM';
+          h = h % 12 || 12;
+          setEditLrScheduleHour(String(h).padStart(2, '0'));
+          setEditLrScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
+          setEditLrSchedulePeriod(period);
+        } catch {
+          setEditLrScheduleDate(new Date().toISOString().split('T')[0]);
+        }
+      } else {
+        setEditLrScheduleDate(new Date().toISOString().split('T')[0]);
+      }
+    } else if (item.sourceType === 'topic') {
+      const topic = item.raw as Topic;
+      setEditingTopic(topic);
+      setEditTopicTitle(topic.title || '');
+      setEditTopicDesc(topic.description || '');
+      setEditTopicUrl(topic.recording_link || topic.recording_url || topic.ppt_url || topic.drive_notes_link || topic.doc_url || '');
+
+      const isScheduled = topic.release_status === 'scheduled' || topic.release_mode === 'scheduled';
+      setEditReleaseAction(isScheduled ? 'hold' : 'release');
+      if (topic.scheduled_release_at) {
+        try {
+          const istStr = new Date(topic.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+          const istD = new Date(istStr);
+          const yyyy = istD.getFullYear();
+          const mm = String(istD.getMonth() + 1).padStart(2, '0');
+          const dd = String(istD.getDate()).padStart(2, '0');
+          setEditScheduleDate(`${yyyy}-${mm}-${dd}`);
+          let h = istD.getHours();
+          const p = h >= 12 ? 'PM' : 'AM';
+          h = h % 12 || 12;
+          setEditScheduleHour(String(h).padStart(2, '0'));
+          setEditScheduleMinute(String(istD.getMinutes()).padStart(2, '0'));
+          setEditSchedulePeriod(p);
+        } catch {
+          setEditScheduleDate(new Date().toISOString().split('T')[0]);
+          setEditScheduleHour('10');
+          setEditScheduleMinute('00');
+          setEditSchedulePeriod('AM');
+        }
+      } else {
+        setEditScheduleDate(new Date().toISOString().split('T')[0]);
+        setEditScheduleHour('10');
+        setEditScheduleMinute('00');
+        setEditSchedulePeriod('AM');
+      }
+    } else if (item.sourceType === 'flashcard') {
+      const fc = item.raw as Flashcard;
+      setEditingFlashcard(fc);
+      setEditFcQuestion(fc.question || '');
+      setEditFcAnswer(fc.answer || '');
+      setEditFcDifficulty(fc.difficulty || 'medium');
+      const isScheduled = fc.release_status === 'scheduled';
+      const isHeld = fc.release_status === 'held' || fc.release_status === 'hold';
+      const live = fc.release_status === 'released' || fc.release_status === 'published' || (fc.is_published && !isHeld && !isScheduled);
+      setEditFcReleaseAction(live ? 'release' : 'hold');
+      if (fc.scheduled_release_at) {
+        try {
+          const istStr = new Date(fc.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+          const istD = new Date(istStr);
+          const yyyy = istD.getFullYear();
+          const mm = String(istD.getMonth() + 1).padStart(2, '0');
+          const dd = String(istD.getDate()).padStart(2, '0');
+          setEditFcScheduleDate(`${yyyy}-${mm}-${dd}`);
+          let h = istD.getHours();
+          const p = h >= 12 ? 'PM' : 'AM';
+          h = h % 12 || 12;
+          setEditFcScheduleHour(String(h).padStart(2, '0'));
+          setEditFcScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
+          setEditFcSchedulePeriod(p);
+        } catch {
+          setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
+        }
+      } else {
+        setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
+      }
+    } else if (item.sourceType === 'interview') {
+      const iq = item.raw;
+      setEditingInterview(iq);
+      setEditIqQuestion(iq.question || '');
+      setEditIqAnswer(iq.model_answer || iq.answer || '');
+      setEditIqRole(iq.role_category || 'Full Stack Engineer');
+      const isScheduled = iq.release_status === 'scheduled';
+      const isHeld = iq.release_status === 'held' || iq.release_status === 'hold';
+      const live = iq.release_status === 'released' || iq.release_status === 'published' || (iq.is_published !== false && !isHeld && !isScheduled);
+      setEditIqReleaseAction(live ? 'release' : 'hold');
+      if (iq.scheduled_release_at) {
+        try {
+          const istStr = new Date(iq.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+          const istD = new Date(istStr);
+          const yyyy = istD.getFullYear();
+          const mm = String(istD.getMonth() + 1).padStart(2, '0');
+          const dd = String(istD.getDate()).padStart(2, '0');
+          setEditIqScheduleDate(`${yyyy}-${mm}-${dd}`);
+          let h = istD.getHours();
+          const p = h >= 12 ? 'PM' : 'AM';
+          h = h % 12 || 12;
+          setEditIqScheduleHour(String(h).padStart(2, '0'));
+          setEditIqScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
+          setEditIqSchedulePeriod(p);
+        } catch {
+          setEditIqScheduleDate(new Date().toISOString().split('T')[0]);
+        }
+      } else {
+        setEditIqScheduleDate(new Date().toISOString().split('T')[0]);
+      }
+    }
+  };
+
+  const handleDeleteResource = (item: typeof allUnifiedResources[0]) => {
+    setDeletingItem({
+      id: item.id,
+      title: item.title,
+      type: item.category,
+      sourceType: item.sourceType
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingItem) return;
+    setIsDeleting(true);
+    try {
+      if (deletingItem.sourceType === 'presentation') {
+        await dataService.deletePresentation(deletingItem.id);
+      } else if (deletingItem.sourceType === 'learning_resource') {
+        await dataService.deleteLearningResource(deletingItem.id);
+      } else if (deletingItem.sourceType === 'topic') {
+        await dataService.deleteTopic(deletingItem.id);
+      } else if (deletingItem.sourceType === 'flashcard') {
+        await dataService.deleteFlashcard(deletingItem.id);
+      } else if (deletingItem.sourceType === 'interview') {
+        await dataService.deleteInterviewQuestion(deletingItem.id);
+      }
+      setDeletingItem(null);
+      loadData();
+      setFeedback({ type: 'success', message: `Resource "${deletingItem.title}" permanently deleted from Supabase.` });
+      setTimeout(() => setFeedback(null), 3000);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to delete resource.' });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleToggleResourceStatus = async (item: typeof allUnifiedResources[0]) => {
+    const isLive = item.releaseStatus === 'published';
+    const newStatus = isLive ? 'held' : 'released';
+    const nowIso = new Date().toISOString();
+    try {
+      if (item.sourceType === 'presentation') {
+        await dataService.updatePresentation(item.id, {
+          release_status: newStatus,
+          is_published: newStatus === 'released',
+          released_at: newStatus === 'released' ? nowIso : undefined,
+          published_at: newStatus === 'released' ? nowIso : undefined,
+        });
+      } else if (item.sourceType === 'learning_resource') {
+        await dataService.updateLearningResource(item.id, {
+          release_status: newStatus,
+          released_at: newStatus === 'released' ? nowIso : undefined,
+          published_at: newStatus === 'released' ? nowIso : undefined,
+        });
+      } else if (item.sourceType === 'topic') {
+        await dataService.updateTopic(item.id, {
+          release_status: newStatus,
+          is_published: newStatus === 'released',
+          released_at: newStatus === 'released' ? nowIso : undefined
+        });
+      } else if (item.sourceType === 'flashcard') {
+        await dataService.updateFlashcard(item.id, {
+          release_status: newStatus,
+          is_published: newStatus === 'released',
+          released_at: newStatus === 'released' ? nowIso : undefined
+        });
+      } else if (item.sourceType === 'interview') {
+        await dataService.updateInterviewQuestion(item.id, {
+          release_status: newStatus,
+          is_published: newStatus === 'released',
+          released_at: newStatus === 'released' ? nowIso : undefined
+        });
+      }
+      loadData();
+      setFeedback({
+        type: 'success',
+        message: `Resource "${item.title}" ${newStatus === 'released' ? 'released immediately to students' : 'put on hold'}.`
+      });
+      setTimeout(() => setFeedback(null), 3000);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to update resource status.' });
+    }
+  };
+
+  const handlePreviewResource = (item: typeof allUnifiedResources[0]) => {
+    setPreviewFlipped(false);
+    if (item.sourceType === 'presentation') {
+      const raw = item.raw as Presentation;
+      setPreviewModalResource({
+        type: 'ppt',
+        title: item.title,
+        url: item.urlOrPreview,
+        description: item.description,
+        totalSlides: raw.total_slides
+      });
+    } else if (item.sourceType === 'learning_resource') {
+      setPreviewModalResource({
+        type: 'notes',
+        title: item.title,
+        url: item.urlOrPreview,
+        description: item.description
+      });
+    } else if (item.sourceType === 'topic') {
+      const raw = item.raw as Topic;
+      setPreviewModalResource({
+        type: item.category,
+        title: item.title,
+        url: item.urlOrPreview,
+        description: item.description,
+        totalSlides: raw.total_slides,
+        slideStart: raw.slide_start,
+        slideEnd: raw.slide_end
+      });
+    } else if (item.sourceType === 'flashcard') {
+      const raw = item.raw as Flashcard;
+      setPreviewModalResource({
+        type: 'flashcards',
+        title: item.title,
+        question: raw.question,
+        answer: raw.answer,
+        difficulty: raw.difficulty,
+        description: raw.question
+      });
+    } else if (item.sourceType === 'interview') {
+      const raw = item.raw;
+      setPreviewModalResource({
+        type: 'interview',
+        title: item.title,
+        question: raw.question,
+        answer: raw.model_answer || raw.answer,
+        role: raw.role_category,
+        url: raw.doc_url,
+        description: raw.question
+      });
+    }
   };
 
   const handleCourseChange = (courseId: string) => {
@@ -231,15 +833,6 @@ export const ResourcePublishingPage: React.FC = () => {
     setSelectedTopicId(scopedTopics[0]?.id || '');
   };
 
-  // Validation function for page / slide restrictions (Requirement 9)
-  const validateRange = (total: number, start: number, end: number, label: string): string | null => {
-    if (total <= 0) return `${label} total must be greater than 0.`;
-    if (start < 1) return `${label} starting position must be at least 1.`;
-    if (end < start) return `${label} ending position cannot be less than starting position.`;
-    if (end > total) return `${label} ending position (${end}) cannot exceed total (${total}).`;
-    return null;
-  };
-
   // Save Resource Handler
   const handleSaveResource = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -276,12 +869,13 @@ export const ResourcePublishingPage: React.FC = () => {
           scheduledIso = new Date(scheduledMs).toISOString();
         }
 
-        // Resolve valid topics.id UUID (never pass module_id/sub_module_id as topic_id)
-        const targetTopic = selectedTopicId
-          ? moduleTopics.find((t) => t.id === selectedTopicId)
-          : await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId);
-        const resolvedTopicId = targetTopic ? targetTopic.id : (await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId)).id;
-        setSelectedTopicId(resolvedTopicId);
+        // Resolve valid topics.id UUID if present, otherwise attach directly to module & course
+        let resolvedTopicId: string | undefined = undefined;
+        if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
+          resolvedTopicId = selectedTopicId;
+        } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
+          resolvedTopicId = moduleTopics[0].id;
+        }
 
         for (let i = 0; i < validCards.length; i++) {
           const card = validCards[i];
@@ -342,14 +936,13 @@ export const ResourcePublishingPage: React.FC = () => {
           scheduledIso = new Date(scheduledMs).toISOString();
         }
 
-        // Resolve valid topics.id UUID (or reuse/create module topic container; never pass module_id as topic_id)
-        const targetTopic = selectedTopicId
-          ? moduleTopics.find((t) => t.id === selectedTopicId)
-          : await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId, topicTitle.trim() || undefined);
-        const resolvedTopicId = targetTopic
-          ? targetTopic.id
-          : (await dataService.ensureModuleTopic(selectedCourseId, selectedModuleId, topicTitle.trim() || undefined)).id;
-        setSelectedTopicId(resolvedTopicId);
+        // Resolve valid topics.id UUID if present, otherwise attach directly to module & course
+        let resolvedTopicId: string | undefined = undefined;
+        if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
+          resolvedTopicId = selectedTopicId;
+        } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
+          resolvedTopicId = moduleTopics[0].id;
+        }
 
         for (const item of validQAs) {
           await dataService.addInterviewQuestion(
@@ -391,27 +984,6 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    // Restriction validations
-    if (selectedType === 'ppt') {
-      const err = validateRange(pptTotalSlides, pptSlideStart, pptSlideEnd, 'Slide restriction');
-      if (err) {
-        setFeedback({ type: 'error', message: err });
-        return;
-      }
-    } else if (selectedType === 'notes') {
-      const err = validateRange(notesTotalPages, notesPageStart, notesPageEnd, 'Document page restriction');
-      if (err) {
-        setFeedback({ type: 'error', message: err });
-        return;
-      }
-    } else if (selectedType === 'interview' && interviewMode === 'doc') {
-      const err = validateRange(interviewTotalPages, interviewPageStart, interviewPageEnd, 'Interview document restriction');
-      if (err) {
-        setFeedback({ type: 'error', message: err });
-        return;
-      }
-    }
-
     const isReleased = releaseAction === 'release';
     let hour24 = parseInt(scheduleHour, 10) || 10;
     if (schedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
@@ -439,7 +1011,7 @@ export const ResourcePublishingPage: React.FC = () => {
       curriculum_name: curriculumName,
       timezone: selectedTimezone,
       is_published: isReleased,
-      release_status: isReleased ? 'released' : 'scheduled',
+      release_status: isReleased ? 'published' : 'scheduled',
       release_mode: isReleased ? 'immediate' : 'scheduled',
       scheduled_release_at: scheduledIso,
       released_at: isReleased ? new Date().toISOString() : undefined,
@@ -455,71 +1027,147 @@ export const ResourcePublishingPage: React.FC = () => {
         payload.recording_url = resolved.embedUrl || videoUrl.trim();
         payload.drive_video_url = videoUrl.trim();
         payload.has_recording = true;
+        const createdTopic = await dataService.addTopic(payload);
+        setVideoUrl('');
+        setTopicTitle('');
+        setTopicDesc('');
+        loadData();
+        setFeedback({
+          type: 'success',
+          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+        });
+        setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'ppt') {
-        const resolved = resolveResourceUrl(pptUrl, 'ppt');
-        payload.ppt_url = pptUrl.trim();
-        payload.ppt_file_url = resolved.embedUrl || pptUrl.trim();
-        payload.total_slides = pptTotalSlides;
-        payload.slide_start = pptSlideStart;
-        payload.slide_end = pptSlideEnd;
+        let finalPptUrl = pptUrl.trim();
+        let originalPath: string | null = null;
 
-        // Dedicated presentations table
+        if (pptFile) {
+          setIsUploadingPpt(true);
+          const uploadRes = await storageService.uploadLearningResource(pptFile, 'presentations');
+          setIsUploadingPpt(false);
+          if (!uploadRes.success || !uploadRes.url) {
+            setFeedback({ type: 'error', message: uploadRes.error || 'Failed to upload PPT file to Supabase Storage.' });
+            setIsSubmitting(false);
+            return;
+          }
+          finalPptUrl = uploadRes.url;
+          originalPath = uploadRes.path || null;
+        }
+
+        if (!finalPptUrl) {
+          setFeedback({ type: 'error', message: 'Please upload a presentation file or provide a valid PPT URL.' });
+          setIsSubmitting(false);
+          return;
+        }
+
+        const isHeld = releaseAction === 'hold';
         const pres = await dataService.addPresentation({
           course_id: selectedCourseId,
           module_id: selectedModuleId,
           sub_module_id: selectedSubModuleId || undefined,
           title: topicTitle.trim(),
           description: topicDesc.trim(),
-          ppt_url: pptUrl.trim(),
-          total_slides: pptTotalSlides,
-          uploaded_by: 'Administrator'
-        });
-
-        await dataService.addSlideAllocation({
-          presentation_id: pres.id,
-          sub_module_id: selectedSubModuleId || undefined,
-          start_slide: pptSlideStart,
-          end_slide: pptSlideEnd,
-          release_status: isReleased ? 'released' : 'scheduled',
+          ppt_url: finalPptUrl,
+          original_file_path: originalPath || undefined,
+          total_slides: parseInt(pptTotalSlides, 10) || 1,
+          release_status: isHeld ? 'held' : isReleased ? 'released' : 'scheduled',
+          is_published: isReleased && !isHeld,
           scheduled_release_at: scheduledIso,
         });
+
+        // Also add slide allocation if sub-module is selected
+        if (selectedSubModuleId) {
+          await dataService.addSlideAllocation({
+            presentation_id: pres.id,
+            sub_module_id: selectedSubModuleId,
+            release_status: isHeld ? 'locked' : isReleased ? 'released' : 'scheduled',
+            scheduled_release_at: scheduledIso,
+          });
+        }
+
+        setPptUrl('');
+        setPptFile(null);
+        setTopicTitle('');
+        setTopicDesc('');
+        await dataService.syncPresentationsFromSupabase();
+        loadData();
+        setFeedback({
+          type: 'success',
+          message: `Presentation "${pres.title}" saved permanently to Supabase table presentations! Status: ${isHeld ? 'ON HOLD' : isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+        });
+        setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'notes') {
-        const resolved = resolveResourceUrl(notesDocUrl, 'notes');
-        payload.drive_notes_link = notesDocUrl.trim();
-        payload.doc_url = resolved.embedUrl || notesDocUrl.trim();
-        payload.pdf_url = notesDocUrl.trim();
-        payload.has_notes = true;
-        payload.doc_page_range = `Pages ${notesPageStart}–${notesPageEnd} of ${notesTotalPages}`;
-        payload.total_slides = notesTotalPages;
-        payload.slide_start = notesPageStart;
-        payload.slide_end = notesPageEnd;
+        if (!selectedTopicId || !dataService.isValidUuid(selectedTopicId)) {
+          setFeedback({ type: 'error', message: 'A valid Topic is required. Please select an existing topic or create a new topic for this module.' });
+          setIsSubmitting(false);
+          return;
+        }
+
+        let finalNotesUrl = notesDocUrl.trim();
+        let fileSize: number | undefined = undefined;
+        let isExternal = true;
+
+        if (notesFile) {
+          setIsUploadingNotes(true);
+          const uploadRes = await storageService.uploadLearningResource(notesFile, 'notes');
+          setIsUploadingNotes(false);
+          if (!uploadRes.success || !uploadRes.url) {
+            setFeedback({ type: 'error', message: uploadRes.error || 'Failed to upload document file to Supabase Storage.' });
+            setIsSubmitting(false);
+            return;
+          }
+          finalNotesUrl = uploadRes.url;
+          fileSize = uploadRes.sizeBytes;
+          isExternal = false;
+        }
+
+        if (!finalNotesUrl) {
+          setFeedback({ type: 'error', message: 'Please upload a document file or provide a valid Notes / PDF URL.' });
+          setIsSubmitting(false);
+          return;
+        }
+
+        const isHeld = releaseAction === 'hold';
+        const savedNote = await dataService.addLearningResource({
+          topic_id: selectedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: topicTitle.trim(),
+          resource_type: notesResourceType || 'notes',
+          url: finalNotesUrl,
+          is_external: isExternal,
+          file_size_bytes: fileSize,
+          release_status: isHeld ? 'held' : isReleased ? 'released' : 'scheduled',
+          scheduled_release_at: scheduledIso,
+        });
+
+        setNotesDocUrl('');
+        setNotesFile(null);
+        setTopicTitle('');
+        setTopicDesc('');
+        await dataService.syncLearningResourcesFromSupabase();
+        loadData();
+        setFeedback({
+          type: 'success',
+          message: `Notes "${savedNote.title}" saved permanently to Supabase table learning_resources! Status: ${isHeld ? 'ON HOLD' : isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+        });
+        setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'interview') {
         const resolved = resolveResourceUrl(interviewDocUrl, 'interview');
         payload.drive_notes_link = interviewDocUrl.trim();
         payload.doc_url = resolved.embedUrl || interviewDocUrl.trim();
         payload.pdf_url = interviewDocUrl.trim();
-        payload.doc_page_range = `Pages ${interviewPageStart}–${interviewPageEnd} of ${interviewTotalPages}`;
-        payload.total_slides = interviewTotalPages;
-        payload.slide_start = interviewPageStart;
-        payload.slide_end = interviewPageEnd;
+        const createdTopic = await dataService.addTopic(payload);
+        setInterviewDocUrl('');
+        setTopicTitle('');
+        setTopicDesc('');
+        loadData();
+        setFeedback({
+          type: 'success',
+          message: `Interview resource "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`}`
+        });
+        setTimeout(() => setFeedback(null), 5000);
       }
-
-      const createdTopic = await dataService.addTopic(payload);
-
-      // Reset form
-      setTopicTitle('');
-      setTopicDesc('');
-      setVideoUrl('');
-      setPptUrl('');
-      setNotesDocUrl('');
-      setInterviewDocUrl('');
-
-      setFeedback({
-        type: 'success',
-        message: `Resource "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
-          }`
-      });
-      setTimeout(() => setFeedback(null), 5000);
     } catch (err: any) {
       setFeedback({
         type: 'error',
@@ -552,6 +1200,45 @@ export const ResourcePublishingPage: React.FC = () => {
       setTimeout(() => setFeedback(null), 4000);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Error creating module.' });
+    }
+  };
+
+  // Quick topic creation for Notes & Resources (Supabase topics.id FK)
+  const handleQuickCreateTopic = async (customTitle?: string) => {
+    const titleToUse = (typeof customTitle === 'string' ? customTitle : newTopicTitle).trim();
+    if (!titleToUse) {
+      setFeedback({ type: 'error', message: 'Please enter a valid topic title.' });
+      return;
+    }
+    if (!selectedCourseId || !selectedModuleId) {
+      setFeedback({ type: 'error', message: 'Course and Module must be selected first.' });
+      return;
+    }
+
+    setIsCreatingTopic(true);
+    try {
+      const topic = await dataService.addTopic({
+        course_id: selectedCourseId,
+        module_id: selectedModuleId,
+        sub_module_id: selectedSubModuleId || undefined,
+        title: titleToUse,
+        description: `Topic created for curriculum notes and learning materials`,
+        is_published: true,
+        release_status: 'published',
+        release_mode: 'immediate',
+        released_at: new Date().toISOString(),
+        published_at: new Date().toISOString(),
+      });
+      setNewTopicTitle('');
+      await dataService.syncTopicsFromSupabase();
+      loadData();
+      setSelectedTopicId(topic.id);
+      setFeedback({ type: 'success', message: `Topic "${topic.title}" created successfully in Supabase!` });
+      setTimeout(() => setFeedback(null), 4000);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Error creating topic.' });
+    } finally {
+      setIsCreatingTopic(false);
     }
   };
 
@@ -673,9 +1360,9 @@ export const ResourcePublishingPage: React.FC = () => {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         {[
           { type: 'video' as const, label: '1. Videos', icon: Video, color: 'text-rose-400', count: existingResources.filter(t => t.resource_type === 'video' || t.resource_type === 'drive_video' || t.recording_url).length },
-          { type: 'ppt' as const, label: '2. PPT Presentations', icon: Presentation, color: 'text-amber-400', count: existingResources.filter(t => t.resource_type === 'ppt' || t.resource_type === 'ppt_presentation' || t.ppt_url).length },
-          { type: 'notes' as const, label: '3. Notes & Documents', icon: FileText, color: 'text-blue-400', count: existingResources.filter(t => t.resource_type === 'notes' || (t.resource_type !== 'interview' && t.drive_notes_link && !t.ppt_url)).length },
-          { type: 'interview' as const, label: '4. Interview Questions', icon: HelpCircle, color: 'text-emerald-400', count: existingResources.filter(t => t.resource_type === 'interview' || t.resource_type === 'doc_questions').length },
+          { type: 'ppt' as const, label: '2. PPT Presentations', icon: PresentationIcon, color: 'text-amber-400', count: existingPresentations.length },
+          { type: 'notes' as const, label: '3. Notes & Documents', icon: FileText, color: 'text-blue-400', count: existingLearningResources.length },
+          { type: 'interview' as const, label: '4. Interview Questions', icon: HelpCircle, color: 'text-emerald-400', count: existingInterviews.length },
           { type: 'flashcards' as const, label: '5. Flashcards', icon: BookOpen, color: 'text-purple-400', count: existingFlashcards.length },
         ].map((item) => {
           const Icon = item.icon;
@@ -685,7 +1372,10 @@ export const ResourcePublishingPage: React.FC = () => {
             <button
               key={item.type}
               type="button"
-              onClick={() => setSelectedType(item.type)}
+              onClick={() => {
+                setSelectedType(item.type);
+                setListCategoryFilter(item.type as any);
+              }}
               className={`p-4 rounded-2xl border text-xs font-bold transition flex flex-col items-center gap-2 text-center ${isSelected
                 ? 'bg-[#00A8FF] text-white border-[#00A8FF] shadow-lg shadow-[#00A8FF]/25 scale-102'
                 : 'bg-[#101A2D] text-[#9BAAC2] hover:text-[#F0F5FF] border-[#1F2E47] hover:bg-[#15233A]'
@@ -1112,134 +1802,202 @@ export const ResourcePublishingPage: React.FC = () => {
                 </div>
               )}
 
-              {/* 2. PPT PRESENTATIONS & SLIDE RESTRICTION CONTROLS (Requirement 9) */}
+              {/* 2. PPT PRESENTATIONS (Supabase presentations table) */}
               {selectedType === 'ppt' && (
                 <div className="p-4 bg-[#15233A] rounded-2xl border border-amber-500/20 space-y-4">
-                  <div>
-                    <label className="text-xs font-bold text-amber-300 block flex items-center gap-1.5 mb-1">
-                      <Presentation className="w-4 h-4 text-amber-400" />
-                      PPT Presentation URL (Google Slides, Drive preview, Office Web Apps) *
-                    </label>
-                    <input
-                      type="url"
-                      required
-                      placeholder="https://docs.google.com/presentation/d/.../edit or public .pptx link"
-                      value={pptUrl}
-                      onChange={(e) => setPptUrl(e.target.value)}
-                      className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-amber-500 font-mono"
-                    />
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-amber-300 block mb-1 flex items-center gap-1.5">
+                        <UploadCloud className="w-4 h-4 text-amber-400" />
+                        Upload PPT File (.ppt, .pptx)
+                      </label>
+                      <input
+                        type="file"
+                        accept=".ppt,.pptx,.pdf"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          setPptFile(file);
+                          if (file && !topicTitle) {
+                            setTopicTitle(file.name.replace(/\.[^/.]+$/, ''));
+                          }
+                        }}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-slate-300 file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-amber-500/20 file:text-amber-300 hover:file:bg-amber-500/30 cursor-pointer"
+                      />
+                      {pptFile && (
+                        <div className="mt-1.5 flex items-center justify-between text-[11px] text-amber-300 font-mono bg-amber-500/10 px-2.5 py-1 rounded-lg">
+                          <span>Selected: {pptFile.name} ({(pptFile.size / 1024 / 1024).toFixed(2)} MB)</span>
+                          <button type="button" onClick={() => setPptFile(null)} className="text-slate-400 hover:text-white font-bold ml-2">✕</button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold text-amber-300 block mb-1 flex items-center gap-1.5">
+                        <PresentationIcon className="w-4 h-4 text-amber-400" />
+                        Or PPT Presentation URL (Google Slides / Office 365) {!pptFile && '*'}
+                      </label>
+                      <input
+                        type="url"
+                        required={!pptFile}
+                        placeholder="https://docs.google.com/presentation/d/.../edit or public .pptx link"
+                        value={pptUrl}
+                        onChange={(e) => setPptUrl(e.target.value)}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-amber-500 font-mono"
+                      />
+                    </div>
                   </div>
 
-                  {/* Slide Range Restriction Controls */}
-                  <div className="p-4 rounded-xl bg-[#0A101D] border border-amber-500/30 space-y-3">
-                    <span className="text-xs font-mono font-bold text-amber-400 flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5" />
-                      Slide Restriction Controls (Allocated Slide Permissions)
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Total Deck Slides *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={pptTotalSlides}
-                          onChange={(e) => setPptTotalSlides(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Starting Slide *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={pptSlideStart}
-                          onChange={(e) => setPptSlideStart(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Ending Slide *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={pptSlideEnd}
-                          onChange={(e) => setPptSlideEnd(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                    </div>
-                    <div className="text-[11px] text-[#9BAAC2] font-mono">
-                      Student Access Scope: Slides <strong className="text-amber-400">{pptSlideStart}</strong> to <strong className="text-amber-400">{pptSlideEnd}</strong> are accessible. Remaining slides outside this range are restricted.
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-amber-300 block mb-1">
+                        Total Number of Slides *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={pptTotalSlides}
+                        onChange={(e) => setPptTotalSlides(e.target.value)}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2 text-xs text-[#F0F5FF] outline-none focus:border-amber-500 font-mono"
+                      />
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* 3. NOTES & DOCUMENTS & PAGE RESTRICTION CONTROLS (Requirement 9) */}
+              {/* 3. NOTES & DOCUMENTS (Supabase learning_resources table) */}
               {selectedType === 'notes' && (
                 <div className="p-4 bg-[#15233A] rounded-2xl border border-blue-500/20 space-y-4">
-                  <div>
-                    <label className="text-xs font-bold text-blue-300 block flex items-center gap-1.5 mb-1">
-                      <FileText className="w-4 h-4 text-blue-400" />
-                      Notes & Document URL (Google Docs, Drive preview, PDF) *
-                    </label>
-                    <input
-                      type="url"
-                      required
-                      placeholder="https://docs.google.com/document/d/... or Google Drive PDF link"
-                      value={notesDocUrl}
-                      onChange={(e) => setNotesDocUrl(e.target.value)}
-                      className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-blue-500 font-mono"
-                    />
+                  {/* Topic Selector - Mandatory FK to public.topics.id */}
+                  <div className="p-4 bg-[#0A101D] rounded-xl border border-blue-500/30 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-blue-300 uppercase tracking-wider font-mono block">
+                        Target Curriculum Topic (`topics.id`) *
+                      </label>
+                      <span className="text-[10px] text-blue-400/80 font-mono">Mandatory Foreign Key</span>
+                    </div>
+
+                    {moduleTopics.length === 0 ? (
+                      <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2">
+                        <div className="flex items-center gap-2 text-xs text-amber-300 font-semibold">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>No existing topics in this module. Create one inline to attach notes:</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="Enter new topic title (e.g. Core System Concepts)..."
+                            value={newTopicTitle}
+                            onChange={(e) => setNewTopicTitle(e.target.value)}
+                            className="flex-1 bg-[#15233A] border border-[#1F2E47] rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-blue-400"
+                          />
+                          <button
+                            type="button"
+                            disabled={isCreatingTopic || !newTopicTitle.trim()}
+                            onClick={() => handleQuickCreateTopic()}
+                            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition disabled:opacity-50"
+                          >
+                            {isCreatingTopic ? 'Creating...' : '+ Create Topic'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <select
+                          aria-label="Select Target Curriculum Topic"
+                          value={selectedTopicId}
+                          onChange={(e) => setSelectedTopicId(e.target.value)}
+                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-blue-500 font-semibold cursor-pointer"
+                        >
+                          <option value="">Select Topic...</option>
+                          {moduleTopics.map((topic) => (
+                            <option key={topic.id} value={topic.id}>
+                              {topic.title}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center justify-between text-[11px] text-[#9BAAC2]">
+                          <span>Notes are saved directly to `learning_resources` linked to this topic UUID.</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tName = prompt('Enter new topic title:');
+                              if (tName && tName.trim()) {
+                                handleQuickCreateTopic(tName.trim());
+                              }
+                            }}
+                            className="text-blue-400 hover:text-blue-300 font-bold"
+                          >
+                            + Quick Add Topic
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Document Page Range Controls */}
-                  <div className="p-4 rounded-xl bg-[#0A101D] border border-blue-500/30 space-y-3">
-                    <span className="text-xs font-mono font-bold text-blue-400 flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5" />
-                      Document Page Restrictions
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Total Document Pages *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={notesTotalPages}
-                          onChange={(e) => setNotesTotalPages(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Starting Page *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={notesPageStart}
-                          onChange={(e) => setNotesPageStart(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-[#9BAAC2] block mb-1">Ending Page *</label>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={notesPageEnd}
-                          onChange={(e) => setNotesPageEnd(parseInt(e.target.value, 10) || 1)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                        />
-                      </div>
+                  {/* Resource Type & Upload */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-blue-300 block mb-1 flex items-center gap-1.5">
+                        <UploadCloud className="w-4 h-4 text-blue-400" />
+                        Upload Document / PDF File
+                      </label>
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.txt"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          setNotesFile(file);
+                          if (file && !topicTitle) {
+                            setTopicTitle(file.name.replace(/\.[^/.]+$/, ''));
+                          }
+                        }}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-slate-300 file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-500/20 file:text-blue-300 hover:file:bg-blue-500/30 cursor-pointer"
+                      />
+                      {notesFile && (
+                        <div className="mt-1.5 flex items-center justify-between text-[11px] text-blue-300 font-mono bg-blue-500/10 px-2.5 py-1 rounded-lg">
+                          <span>Selected: {notesFile.name} ({(notesFile.size / 1024 / 1024).toFixed(2)} MB)</span>
+                          <button type="button" onClick={() => setNotesFile(null)} className="text-slate-400 hover:text-white font-bold ml-2">✕</button>
+                        </div>
+                      )}
                     </div>
-                    <div className="text-[11px] text-[#9BAAC2] font-mono">
-                      Student Access Scope: Pages <strong className="text-blue-400">{notesPageStart}</strong> to <strong className="text-blue-400">{notesPageEnd}</strong> (Total {notesTotalPages} pages).
+
+                    <div>
+                      <label className="text-xs font-bold text-blue-300 block mb-1 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-blue-400" />
+                        Or Notes &amp; Document Web URL (Google Docs / PDF) {!notesFile && '*'}
+                      </label>
+                      <input
+                        type="url"
+                        required={!notesFile}
+                        placeholder="https://docs.google.com/document/d/... or Google Drive PDF link"
+                        value={notesDocUrl}
+                        onChange={(e) => setNotesDocUrl(e.target.value)}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-blue-500 font-mono"
+                      />
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-blue-300 block mb-1">
+                        Resource Format Type
+                      </label>
+                      <select
+                        aria-label="Select Notes Resource Type"
+                        value={notesResourceType}
+                        onChange={(e) => setNotesResourceType(e.target.value as any)}
+                        className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-[#F0F5FF] outline-none focus:border-blue-500"
+                      >
+                        <option value="notes">Notes</option>
+                        <option value="pdf">PDF Document</option>
+                        <option value="document">Document / Article</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3 bg-[#0A101D] rounded-xl border border-blue-500/20 flex items-center gap-2.5 text-xs text-blue-300">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Full document access enabled: students can view the entire document without page restrictions.</span>
                   </div>
                 </div>
               )}
@@ -1420,50 +2178,9 @@ export const ResourcePublishingPage: React.FC = () => {
                         />
                       </div>
 
-                      {/* Interview Page Range Controls */}
-                      <div className="p-4 rounded-xl bg-[#0A101D] border border-emerald-500/30 space-y-3">
-                        <span className="text-xs font-mono font-bold text-emerald-400 flex items-center gap-1.5">
-                          <Lock className="w-3.5 h-3.5" />
-                          Interview Sheet Page Restrictions
-                        </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="text-[11px] text-[#9BAAC2] block mb-1">Total Document Pages *</label>
-                            <input
-                              type="number"
-                              min={1}
-                              required={interviewMode === 'doc'}
-                              value={interviewTotalPages}
-                              onChange={(e) => setInterviewTotalPages(parseInt(e.target.value, 10) || 1)}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[11px] text-[#9BAAC2] block mb-1">Starting Page *</label>
-                            <input
-                              type="number"
-                              min={1}
-                              required={interviewMode === 'doc'}
-                              value={interviewPageStart}
-                              onChange={(e) => setInterviewPageStart(parseInt(e.target.value, 10) || 1)}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[11px] text-[#9BAAC2] block mb-1">Ending Page *</label>
-                            <input
-                              type="number"
-                              min={1}
-                              required={interviewMode === 'doc'}
-                              value={interviewPageEnd}
-                              onChange={(e) => setInterviewPageEnd(parseInt(e.target.value, 10) || 1)}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                          </div>
-                        </div>
-                        <div className="text-[11px] text-[#9BAAC2] font-mono">
-                          Allocated Scope: Pages <strong className="text-emerald-400">{interviewPageStart}</strong> to <strong className="text-emerald-400">{interviewPageEnd}</strong> of {interviewTotalPages}.
-                        </div>
+                      <div className="p-3 bg-[#0A101D] rounded-xl border border-emerald-500/20 flex items-center gap-2.5 text-xs text-emerald-300">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span>Full sheet access enabled: students can view the entire cheat sheet or document without restrictions.</span>
                       </div>
                     </div>
                   )}
@@ -1630,344 +2347,320 @@ export const ResourcePublishingPage: React.FC = () => {
         </form>
       </div>
 
-      {/* Previously Added Resources for Current Type */}
-      <div className="bg-[#101A2D] border border-[#1F2E47] rounded-3xl p-6 sm:p-8 shadow-xl space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-[#1F2E47]">
-          <h3 className="text-base font-bold text-[#F0F5FF] flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[#397BFF]" />
-            Existing {selectedType.toUpperCase()} Resources in Selected Module
-          </h3>
-          <span className="text-xs text-[#9BAAC2]">
-            Synchronized with Supabase
-          </span>
+      {/* Unified Resource Management List */}
+      <div className="bg-[#101A2D] border border-[#1F2E47] rounded-3xl p-6 sm:p-8 shadow-xl space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#1F2E47]">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-[#397BFF]/10 text-[#397BFF] border border-[#397BFF]/20">
+                <Layers className="w-5 h-5" />
+              </div>
+              <h3 className="text-base font-bold text-[#F0F5FF]">
+                Resource Management &amp; Publishing Control
+              </h3>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-white/5 text-[#9BAAC2] border border-white/10">
+                {filteredUnifiedResources.length} of {allUnifiedResources.length}
+              </span>
+            </div>
+            <p className="text-xs text-[#9BAAC2] mt-1">
+              Supabase live single source of truth • Full CRUD, automatic scheduled publishing, and instant student access.
+            </p>
+          </div>
+
+          {/* Quick Refresh Button */}
+          <button
+            type="button"
+            onClick={() => {
+              loadData();
+              setFeedback({ type: 'success', message: 'Resource list synchronized with Supabase.' });
+              setTimeout(() => setFeedback(null), 2500);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Sync Live</span>
+          </button>
         </div>
 
-        {selectedType === 'flashcards' ? (
-          /* Flashcards List */
-          <div className="space-y-3">
-            {existingFlashcards.length === 0 ? (
-              <div className="p-8 text-center text-[#9BAAC2] text-xs">
-                No flashcards created yet for this track. Use the form above to add Q&A cards.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {existingFlashcards.map(fc => {
-                  const isLive = fc.release_status === 'released' || (fc.is_published && fc.release_status !== 'held' && fc.release_status !== 'hold' && fc.release_status !== 'scheduled');
+        {/* Filter & Search Bar */}
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row gap-3">
+            {/* Search Input */}
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#9BAAC2] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search resources by title, description, content or URL..."
+                value={listSearchQuery}
+                onChange={(e) => setListSearchQuery(e.target.value)}
+                className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl pl-10 pr-9 py-2.5 text-xs text-white placeholder-[#9BAAC2]/60 outline-none focus:border-[#397BFF]"
+              />
+              {listSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setListSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-                  return (
-                    <div key={fc.id} className="p-4 rounded-2xl bg-[#15233A] border border-white/5 space-y-2 relative group hover:border-purple-500/30 transition">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-purple-500/20 text-purple-300">
-                            {fc.difficulty || 'Medium'}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
-                            isLive
-                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                          }`}>
-                            {isLive ? 'Released' : 'Scheduled / Held'}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const newStatus = isLive ? 'held' : 'released';
-                              try {
-                                await dataService.updateFlashcard(fc.id, {
-                                  release_status: newStatus,
-                                  is_published: newStatus === 'released',
-                                  released_at: newStatus === 'released' ? new Date().toISOString() : undefined
-                                });
-                                loadData();
-                                setFeedback({
-                                  type: 'success',
-                                  message: `Flashcard ${newStatus === 'released' ? 'released immediately to students' : 'put on hold'}.`
-                                });
-                                setTimeout(() => setFeedback(null), 3000);
-                              } catch (err: any) {
-                                setFeedback({ type: 'error', message: err?.message || 'Failed to update flashcard status.' });
-                              }
-                            }}
-                            className={`px-2.5 py-1 rounded-xl text-xs font-bold transition ${
-                              isLive
-                                ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
-                                : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20'
-                            }`}
-                          >
-                            {isLive ? 'Hold' : 'Release Now'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingFlashcard(fc);
-                              setEditFcQuestion(fc.question);
-                              setEditFcAnswer(fc.answer);
-                              setEditFcDifficulty(fc.difficulty || 'medium');
-                              const isScheduled = fc.release_status === 'scheduled';
-                              const isHeld = fc.release_status === 'held' || fc.release_status === 'hold';
-                              const live = fc.release_status === 'released' || (fc.is_published && !isHeld && !isScheduled);
-                              setEditFcReleaseAction(live ? 'release' : 'hold');
-                              if (fc.scheduled_release_at) {
-                                try {
-                                  const istStr = new Date(fc.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
-                                  const istD = new Date(istStr);
-                                  const yyyy = istD.getFullYear();
-                                  const mm = String(istD.getMonth() + 1).padStart(2, '0');
-                                  const dd = String(istD.getDate()).padStart(2, '0');
-                                  setEditFcScheduleDate(`${yyyy}-${mm}-${dd}`);
-                                  let h = istD.getHours();
-                                  const p = h >= 12 ? 'PM' : 'AM';
-                                  h = h % 12 || 12;
-                                  setEditFcScheduleHour(String(h).padStart(2, '0'));
-                                  setEditFcScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
-                                  setEditFcSchedulePeriod(p);
-                                } catch {
-                                  setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
-                                }
-                              } else {
-                                setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
-                              }
-                            }}
-                            className="text-blue-400 hover:text-blue-300 p-1 opacity-70 hover:opacity-100 transition"
-                            title="Edit Card"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (window.confirm("Delete this flashcard?")) {
-                                try {
-                                  await dataService.deleteFlashcard(fc.id);
-                                  loadData();
-                                  setFeedback({ type: 'success', message: 'Flashcard deleted permanently from Supabase.' });
-                                  setTimeout(() => setFeedback(null), 3000);
-                                } catch (err: any) {
-                                  setFeedback({ type: 'error', message: err?.message || 'Failed to delete flashcard.' });
-                                }
-                              }
-                            }}
-                            className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
-                            title="Delete Card"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <h5 className="text-xs font-bold text-white">Q: {fc.question}</h5>
-                      <p className="text-[11px] text-slate-300">A: {fc.answer}</p>
-                    </div>
-                  );
-                })}
-              </div>
+            {/* Category Filter Dropdown / Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+              {(
+                [
+                  { id: 'all', label: 'All Types' },
+                  { id: 'ppt', label: 'PPT Slides' },
+                  { id: 'notes', label: 'Notes & Docs' },
+                  { id: 'interview', label: 'Interviews' },
+                  { id: 'flashcards', label: 'Flashcards' },
+                  { id: 'video', label: 'Videos' }
+                ] as const
+              ).map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setListCategoryFilter(cat.id)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    listCategoryFilter === cat.id
+                      ? 'bg-[#397BFF] text-white shadow-md shadow-[#397BFF]/25'
+                      : 'bg-[#15233A] border border-white/5 text-[#9BAAC2] hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Status Filter Row */}
+          <div className="flex items-center gap-2 overflow-x-auto pt-1">
+            <span className="text-[11px] font-bold text-[#9BAAC2] uppercase font-mono mr-1">Status:</span>
+            {(
+              [
+                { id: 'all', label: 'All Statuses' },
+                { id: 'published', label: 'Published (Active)' },
+                { id: 'scheduled', label: 'Scheduled' },
+                { id: 'pending', label: 'Pending / Hold' },
+                { id: 'draft', label: 'Draft' }
+              ] as const
+            ).map(st => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setListStatusFilter(st.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
+                  listStatusFilter === st.id
+                    ? 'bg-white/20 text-white border border-white/30'
+                    : 'bg-[#15233A] text-[#9BAAC2] hover:text-white border border-transparent'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Resource Cards List */}
+        {filteredUnifiedResources.length === 0 ? (
+          <div className="p-12 text-center rounded-2xl bg-[#15233A]/50 border border-white/5 space-y-3">
+            <AlertCircle className="w-8 h-8 text-[#9BAAC2] mx-auto opacity-40" />
+            <h4 className="text-sm font-bold text-white">No Learning Resources Match Your Filters</h4>
+            <p className="text-xs text-[#9BAAC2] max-w-sm mx-auto">
+              Try adjusting your search query, selecting "All Types" or "All Statuses", or use the creation form above to add a new resource.
+            </p>
+            {(listCategoryFilter !== 'all' || listStatusFilter !== 'all' || listSearchQuery) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setListCategoryFilter('all');
+                  setListStatusFilter('all');
+                  setListSearchQuery('');
+                }}
+                className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition"
+              >
+                Reset All Filters
+              </button>
             )}
           </div>
         ) : (
-          /* Standard Resource List (and Structured Interviews if Interview is selected) */
-          <div className="space-y-4">
-            {/* If Interview questions selected, also show structured Q&A cards */}
-            {selectedType === 'interview' && existingInterviews.length > 0 && (
-              <div className="space-y-3 pb-4 border-b border-white/5">
-                <span className="text-xs font-bold text-emerald-300 uppercase font-mono block">
-                  Interactive Q&A Items ({existingInterviews.length})
-                </span>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {existingInterviews.map((iq) => {
-                    const isLive = iq.release_status === 'released' || iq.is_published !== false;
-                    return (
-                      <div key={iq.id} className="p-4 rounded-2xl bg-[#15233A] border border-white/5 space-y-2 relative group hover:border-emerald-500/30 transition">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300">
-                              {iq.role_category || 'Full Stack'}
-                            </span>
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${isLive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'
-                              }`}>
-                              {isLive ? 'Released' : 'Held / Scheduled'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const next = isLive ? 'held' : 'released';
-                                try {
-                                  await dataService.updateInterviewQuestion(iq.id, {
-                                    release_status: next,
-                                    is_published: next === 'released'
-                                  });
-                                  loadData();
-                                } catch (err: any) {
-                                  setFeedback({ type: 'error', message: err?.message || 'Failed to update interview question status.' });
-                                }
-                              }}
-                              className="text-xs font-bold px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-white transition"
-                            >
-                              {isLive ? 'Hold' : 'Release'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingInterview(iq);
-                                setEditIqQuestion(iq.question);
-                                setEditIqAnswer(iq.model_answer || iq.answer || '');
-                                setEditIqRole(iq.role_category || 'Full Stack Engineer');
-                              }}
-                              className="text-blue-400 hover:text-blue-300 p-1 opacity-70 hover:opacity-100 transition"
-                              title="Edit Question"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (window.confirm("Delete this interview question?")) {
-                                  try {
-                                    await dataService.deleteInterviewQuestion(iq.id);
-                                    loadData();
-                                    setFeedback({ type: 'success', message: 'Interview question deleted from Supabase.' });
-                                    setTimeout(() => setFeedback(null), 3000);
-                                  } catch (err: any) {
-                                    setFeedback({ type: 'error', message: err?.message || 'Failed to delete interview question.' });
-                                  }
-                                }
-                              }}
-                              className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
-                              title="Delete Question"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <h5 className="text-xs font-bold text-white">Q: {iq.question}</h5>
-                        <p className="text-[11px] text-slate-300 line-clamp-2">A: {iq.model_answer || iq.answer}</p>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+          <div className="grid grid-cols-1 gap-3.5">
+            {filteredUnifiedResources.map(item => {
+              const schedIST = formatISTDateTime(item.scheduledAt);
+              const createdIST = formatISTDateTime(item.createdAt);
+              const updatedIST = formatISTDateTime(item.updatedAt);
+              const isLive = item.releaseStatus === 'published';
 
-            {currentFilteredResources.length === 0 && (selectedType !== 'interview' || existingInterviews.length === 0) ? (
-              <div className="p-8 text-center text-[#9BAAC2] text-xs">
-                No {selectedType.toUpperCase()} resources added yet for this module.
-              </div>
-            ) : (
-              currentFilteredResources.map((topic) => {
-                const isLive = topic.release_status === 'released' || topic.is_published;
+              // Category styling
+              let catBadgeClass = 'bg-blue-500/15 text-blue-300 border-blue-500/30';
+              let catIcon = <FileText className="w-3.5 h-3.5" />;
+              let catLabel = 'Notes & Docs';
 
-                return (
-                  <div
-                    key={topic.id}
-                    className="p-4 rounded-2xl bg-[#15233A] border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-white/20 transition"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase font-mono ${isLive
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                            }`}
-                        >
-                          {isLive ? 'Released' : 'Scheduled / Held'}
-                        </span>
-                        {topic.doc_page_range && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                            {topic.doc_page_range}
-                          </span>
-                        )}
-                        {topic.total_slides && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            Slides {topic.slide_start || 1}–{topic.slide_end || topic.total_slides} of {topic.total_slides}
-                          </span>
-                        )}
-                      </div>
-                      <h4 className="text-xs font-bold text-white">{topic.title}</h4>
-                      <p className="text-[11px] text-[#9BAAC2] line-clamp-1">{topic.description}</p>
-                    </div>
+              if (item.category === 'ppt') {
+                catBadgeClass = 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
+                catIcon = <PresentationIcon className="w-3.5 h-3.5" />;
+                catLabel = 'PPT Presentation';
+              } else if (item.category === 'interview') {
+                catBadgeClass = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+                catIcon = <HelpCircle className="w-3.5 h-3.5" />;
+                catLabel = 'Interview Q&A';
+              } else if (item.category === 'flashcards') {
+                catBadgeClass = 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+                catIcon = <Sparkles className="w-3.5 h-3.5" />;
+                catLabel = 'Flashcards';
+              } else if (item.category === 'video') {
+                catBadgeClass = 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+                catIcon = <Video className="w-3.5 h-3.5" />;
+                catLabel = 'Video Lecture';
+              }
 
-                    <div className="flex items-center gap-2 shrink-0">
+              // Status styling
+              let statusBadgeClass = 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+              let statusIcon = <CheckCircle2 className="w-3.5 h-3.5" />;
+              let statusLabel = 'Published';
+
+              if (item.releaseStatus === 'scheduled') {
+                statusBadgeClass = 'bg-sky-500/15 text-sky-400 border-sky-500/30';
+                statusIcon = <Clock className="w-3.5 h-3.5" />;
+                statusLabel = 'Scheduled';
+              } else if (item.releaseStatus === 'pending') {
+                statusBadgeClass = 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+                statusIcon = <Lock className="w-3.5 h-3.5" />;
+                statusLabel = 'Pending (Hold)';
+              } else if (item.releaseStatus === 'draft') {
+                statusBadgeClass = 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+                statusIcon = <FileCode className="w-3.5 h-3.5" />;
+                statusLabel = 'Draft';
+              }
+
+              return (
+                <div
+                  key={`${item.sourceType}-${item.id}`}
+                  className="p-5 rounded-2xl bg-[#15233A] border border-white/5 hover:border-white/20 transition space-y-3.5 shadow-sm"
+                >
+                  {/* Top Bar: Category, Status, Quick Toggle, and Actions */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Category Badge */}
+                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${catBadgeClass}`}>
+                        {catIcon}
+                        <span>{catLabel}</span>
+                      </span>
+
+                      {/* Status Badge */}
+                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${statusBadgeClass}`}>
+                        {statusIcon}
+                        <span>{statusLabel}</span>
+                      </span>
+
+                      {/* Quick Hold / Release toggle */}
                       <button
-                        onClick={async () => {
-                          const newStatus = isLive ? 'held' : 'released';
-                          await dataService.updateTopic(topic.id, {
-                            release_status: newStatus,
-                            is_published: newStatus === 'released',
-                            released_at: newStatus === 'released' ? new Date().toISOString() : undefined
-                          });
-                          loadData();
-                        }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${isLive
-                          ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
-                          : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20'
-                          }`}
+                        type="button"
+                        onClick={() => handleToggleResourceStatus(item)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition border ${
+                          isLive
+                            ? 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
+                            : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                        }`}
+                        title={isLive ? 'Put resource on hold (lock from students)' : 'Release immediately to students'}
                       >
                         {isLive ? 'Hold' : 'Release Now'}
                       </button>
+                    </div>
 
+                    {/* Functional Action Buttons */}
+                    <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                      {/* Preview Button */}
                       <button
-                        onClick={() => {
-                          setEditingTopic(topic);
-                          setEditTopicTitle(topic.title);
-                          setEditTopicDesc(topic.description || '');
-                          setEditTopicUrl(topic.recording_link || topic.recording_url || topic.ppt_url || topic.drive_notes_link || topic.doc_url || '');
-
-                          const isScheduled = topic.release_status === 'scheduled' || topic.release_mode === 'scheduled';
-                          setEditReleaseAction(isScheduled ? 'hold' : 'release');
-                          if (topic.scheduled_release_at) {
-                            try {
-                              const istStr = new Date(topic.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
-                              const istD = new Date(istStr);
-                              const yyyy = istD.getFullYear();
-                              const mm = String(istD.getMonth() + 1).padStart(2, '0');
-                              const dd = String(istD.getDate()).padStart(2, '0');
-                              setEditScheduleDate(`${yyyy}-${mm}-${dd}`);
-                              let h = istD.getHours();
-                              const p = h >= 12 ? 'PM' : 'AM';
-                              h = h % 12 || 12;
-                              setEditScheduleHour(String(h).padStart(2, '0'));
-                              setEditScheduleMinute(String(istD.getMinutes()).padStart(2, '0'));
-                              setEditSchedulePeriod(p);
-                            } catch {
-                              const todayStr = new Date().toISOString().split('T')[0];
-                              setEditScheduleDate(todayStr);
-                              setEditScheduleHour('10');
-                              setEditScheduleMinute('00');
-                              setEditSchedulePeriod('AM');
-                            }
-                          } else {
-                            const todayStr = new Date().toISOString().split('T')[0];
-                            setEditScheduleDate(todayStr);
-                            setEditScheduleHour('10');
-                            setEditScheduleMinute('00');
-                            setEditSchedulePeriod('AM');
-                          }
-                        }}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-blue-500/20 text-blue-400 border border-white/5 hover:border-blue-500/30 transition"
-                        title="Edit Resource"
+                        type="button"
+                        onClick={() => handlePreviewResource(item)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white border border-white/10 text-xs font-bold transition"
+                        title="Preview Learning Resource"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Eye className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Preview</span>
                       </button>
 
+                      {/* Edit Button */}
                       <button
-                        onClick={async () => {
-                          if (window.confirm(`Delete resource "${topic.title}"?`)) {
-                            await dataService.deleteTopic(topic.id);
-                            loadData();
-                          }
-                        }}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 text-rose-400 border border-white/5 hover:border-rose-500/30 transition"
-                        title="Delete Resource"
+                        type="button"
+                        onClick={() => openEditModalForResource(item)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/30 text-xs font-bold transition"
+                        title="Edit Resource Details &amp; Schedule"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+
+                      {/* Delete Button */}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteResource(item)}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition"
+                        title="Delete Permanently from Supabase"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
                       </button>
                     </div>
                   </div>
-                );
-              })
-            )}
+
+                  {/* Title and Description */}
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-bold text-white tracking-wide">{item.title}</h4>
+                    <p className="text-xs text-[#9BAAC2] line-clamp-2 leading-relaxed">{item.description}</p>
+                  </div>
+
+                  {/* Resource URL / Content Preview */}
+                  {item.urlOrPreview && (
+                    <div className="p-2.5 rounded-xl bg-[#0A101D] border border-white/5 flex items-center justify-between gap-2 overflow-hidden text-xs">
+                      <span className="text-[11px] font-mono text-[#9BAAC2] truncate">
+                        {item.urlOrPreview}
+                      </span>
+                      {item.urlOrPreview.startsWith('http') && (
+                        <a
+                          href={item.urlOrPreview}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[#397BFF] hover:text-blue-300 shrink-0 p-1"
+                          title="Open Resource URL"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Metadata Grid (Scheduled Date, Scheduled Time, Created Date, Last Updated Date & Time) */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-white/5 text-[11px]">
+                    <div>
+                      <span className="text-[#9BAAC2] block text-[10px] font-mono">Scheduled Date:</span>
+                      <strong className={`font-semibold ${item.releaseStatus === 'scheduled' ? 'text-sky-300 font-mono' : 'text-slate-300'}`}>
+                        {schedIST.date}
+                      </strong>
+                    </div>
+
+                    <div>
+                      <span className="text-[#9BAAC2] block text-[10px] font-mono">Scheduled Time (IST):</span>
+                      <strong className={`font-semibold ${item.releaseStatus === 'scheduled' ? 'text-sky-300 font-mono' : 'text-slate-300'}`}>
+                        {schedIST.time}
+                      </strong>
+                    </div>
+
+                    <div>
+                      <span className="text-[#9BAAC2] block text-[10px] font-mono">Created Date:</span>
+                      <strong className="text-slate-300 font-semibold font-mono">{createdIST.date}</strong>
+                    </div>
+
+                    <div>
+                      <span className="text-[#9BAAC2] block text-[10px] font-mono">Last Updated:</span>
+                      <strong className="text-slate-300 font-semibold font-mono">{updatedIST.full}</strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -2502,6 +3195,124 @@ export const ResourcePublishingPage: React.FC = () => {
                   className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-emerald-500"
                 />
               </div>
+
+              {/* Release Schedule Selector for Edit Interview Question */}
+              <div className="p-3.5 bg-[#0A101D] rounded-2xl border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-[11px] font-bold text-white uppercase font-mono tracking-wider">
+                      RELEASE &amp; PUBLISHING AUTOMATION
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
+                    Mode: {editIqReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label
+                    className={`p-2.5 rounded-xl border flex items-start gap-2 cursor-pointer transition ${
+                      editIqReleaseAction === 'release'
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                        : 'bg-[#15233A] border-white/10 text-[#9BAAC2]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_iq_release_action"
+                      checked={editIqReleaseAction === 'release'}
+                      onChange={() => setEditIqReleaseAction('release')}
+                      className="mt-0.5 w-3.5 h-3.5 text-emerald-500 accent-emerald-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">RELEASE Now</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Live immediately</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-2.5 rounded-xl border flex items-start gap-2 cursor-pointer transition ${
+                      editIqReleaseAction === 'hold'
+                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                        : 'bg-[#15233A] border-white/10 text-[#9BAAC2]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_iq_release_action"
+                      checked={editIqReleaseAction === 'hold'}
+                      onChange={() => setEditIqReleaseAction('hold')}
+                      className="mt-0.5 w-3.5 h-3.5 text-amber-500 accent-amber-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">HOLD / Schedule</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Release on date</div>
+                    </div>
+                  </label>
+                </div>
+
+                {editIqReleaseAction === 'hold' && (
+                  <div className="p-3 bg-[#15233A] rounded-xl border border-white/10 space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-[#9BAAC2] block mb-1">Release Date *</label>
+                        <input
+                          type="date"
+                          value={editIqScheduleDate}
+                          onChange={(e) => setEditIqScheduleDate(e.target.value)}
+                          className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-[#9BAAC2] block mb-1">Time (IST) *</label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Edit Interview Question Release Hour"
+                            value={editIqScheduleHour}
+                            onChange={(e) => setEditIqScheduleHour(e.target.value)}
+                            className="bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2 py-1.5 text-xs text-white"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                              <option key={h} value={h}>{h}</option>
+                            ))}
+                          </select>
+                          <span className="text-white font-bold">:</span>
+                          <select
+                            aria-label="Edit Interview Question Release Minute"
+                            value={editIqScheduleMinute}
+                            onChange={(e) => setEditIqScheduleMinute(e.target.value)}
+                            className="bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2 py-1.5 text-xs text-white"
+                          >
+                            {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                          <div className="flex items-center rounded-lg bg-[#0A101D] border border-[#1F2E47] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditIqSchedulePeriod('AM')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${editIqSchedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white' : 'text-[#9BAAC2]'}`}
+                            >
+                              AM
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditIqSchedulePeriod('PM')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${editIqSchedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white' : 'text-[#9BAAC2]'}`}
+                            >
+                              PM
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-[#9BAAC2] font-mono">
+                      Will auto-release: <strong className="text-white">{editIqScheduleDate} at {editIqScheduleHour}:{editIqScheduleMinute} {editIqSchedulePeriod} (IST)</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-[#1F2E47]">
               <button
@@ -2515,16 +3326,41 @@ export const ResourcePublishingPage: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   if (!editIqQuestion.trim() || !editIqAnswer.trim()) return;
+                  const isReleased = editIqReleaseAction === 'release';
+                  let scheduledIso: string | undefined = undefined;
+                  if (!isReleased) {
+                    let hour24 = parseInt(editIqScheduleHour, 10) || 10;
+                    if (editIqSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+                    if (editIqSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+                    const hourStr = String(hour24).padStart(2, '0');
+                    const minStr = String(parseInt(editIqScheduleMinute, 10) || 0).padStart(2, '0');
+                    const scheduledMs = new Date(`${editIqScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+                    if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      return;
+                    }
+                    scheduledIso = new Date(scheduledMs).toISOString();
+                  }
+
                   try {
                     await dataService.updateInterviewQuestion(editingInterview.id, {
                       question: editIqQuestion.trim(),
                       model_answer: editIqAnswer.trim(),
                       answer: editIqAnswer.trim(),
-                      role_category: editIqRole.trim()
+                      role_category: editIqRole.trim(),
+                      is_published: isReleased,
+                      release_status: isReleased ? 'released' : 'scheduled',
+                      scheduled_release_at: scheduledIso,
+                      released_at: isReleased ? (editingInterview.released_at || new Date().toISOString()) : undefined
                     });
                     setEditingInterview(null);
                     loadData();
-                    setFeedback({ type: 'success', message: 'Interview question updated permanently in Supabase!' });
+                    setFeedback({
+                      type: 'success',
+                      message: `Interview question updated successfully! Mode: ${
+                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editIqScheduleDate} at ${editIqScheduleHour}:${editIqScheduleMinute} ${editIqSchedulePeriod} (IST)`
+                      }`
+                    });
                     setTimeout(() => setFeedback(null), 3000);
                   } catch (err: any) {
                     setFeedback({ type: 'error', message: err?.message || 'Failed to update interview question in Supabase.' });
@@ -2533,6 +3369,213 @@ export const ResourcePublishingPage: React.FC = () => {
                 className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500"
               >
                 Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Resource Preview Modal */}
+      {previewModalResource && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewModalResource(null);
+          }}
+        >
+          <div className="bg-[#101A2D] rounded-3xl border border-[#1F2E47] max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl relative animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-[#1F2E47] pb-3">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase font-mono bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                  {previewModalResource.type.toUpperCase()}
+                </span>
+                <h3 className="text-sm font-bold text-white truncate max-w-md">
+                  {previewModalResource.title}
+                </h3>
+              </div>
+              <button
+                onClick={() => setPreviewModalResource(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body depending on resource type */}
+            <div className="space-y-4">
+              {previewModalResource.type === 'notes' && (
+                <div className="space-y-3">
+                  <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-xl text-xs text-blue-200 flex items-center justify-between">
+                    <span className="flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-blue-400" />
+                      Document View: Full Scope (Unrestricted Access — All Pages Available)
+                    </span>
+                    {previewModalResource.url && (
+                      <a
+                        href={previewModalResource.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-xs font-semibold flex items-center gap-1 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open Original
+                      </a>
+                    )}
+                  </div>
+                  {previewModalResource.url ? (
+                    <div className="min-h-[450px] border border-white/10 rounded-2xl overflow-hidden bg-[#0A101D]">
+                      <SkillNovaDocumentViewer
+                        url={previewModalResource.url}
+                        title={previewModalResource.title}
+                        resourceType="notes"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-8 text-center text-slate-400 text-xs">
+                      No document link provided for this resource.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {previewModalResource.type === 'ppt' && (
+                <div className="space-y-3">
+                  <div className="p-3 bg-indigo-500/10 border border-indigo-500/30 rounded-xl text-xs text-indigo-200 flex items-center justify-between">
+                    <span className="flex items-center gap-2">
+                      <PresentationIcon className="w-4 h-4 text-indigo-400" />
+                      Presentation Slides {previewModalResource.slideStart || 1}–{previewModalResource.slideEnd || previewModalResource.totalSlides || 'All'} of {previewModalResource.totalSlides || 'Full'}
+                    </span>
+                    {previewModalResource.url && (
+                      <a
+                        href={previewModalResource.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-semibold flex items-center gap-1 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open Presentation
+                      </a>
+                    )}
+                  </div>
+                  {previewModalResource.url ? (
+                    <div className="min-h-[450px] border border-white/10 rounded-2xl overflow-hidden bg-[#0A101D]">
+                      <SkillNovaDocumentViewer
+                        url={previewModalResource.url}
+                        title={previewModalResource.title}
+                        resourceType="ppt"
+                        startRange={previewModalResource.slideStart}
+                        endRange={previewModalResource.slideEnd}
+                        totalRange={previewModalResource.totalSlides}
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-8 text-center text-slate-400 text-xs">
+                      No presentation URL attached.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {previewModalResource.type === 'video' && (
+                <div className="space-y-3">
+                  <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-xs text-cyan-200 flex items-center justify-between">
+                    <span className="flex items-center gap-2">
+                      <Video className="w-4 h-4 text-cyan-400" />
+                      Video Stream &amp; Recording Preview
+                    </span>
+                    {previewModalResource.url && (
+                      <a
+                        href={previewModalResource.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 text-xs font-semibold flex items-center gap-1 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Watch on Source
+                      </a>
+                    )}
+                  </div>
+                  {previewModalResource.url ? (
+                    <div className="aspect-video w-full rounded-2xl overflow-hidden border border-white/10 bg-black flex items-center justify-center">
+                      <iframe
+                        src={resolveResourceUrl(previewModalResource.url).embedUrl || previewModalResource.url}
+                        title={previewModalResource.title}
+                        className="w-full h-full border-0"
+                        allowFullScreen
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-8 text-center text-slate-400 text-xs">
+                      No video URL provided.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {previewModalResource.type === 'interview' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between pb-2 border-b border-white/5">
+                    <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      {previewModalResource.role || 'Full Stack Engineering'}
+                    </span>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#15233A] border border-emerald-500/30 space-y-2">
+                    <span className="text-[10px] font-mono font-bold uppercase text-emerald-400 tracking-wider">Interview Question</span>
+                    <h4 className="text-sm font-bold text-white">{previewModalResource.question || previewModalResource.title}</h4>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#0A101D] border border-white/10 space-y-2">
+                    <span className="text-[10px] font-mono font-bold uppercase text-[#9BAAC2] tracking-wider">Model Answer &amp; Solution Key</span>
+                    <div className="text-xs text-slate-200 leading-relaxed whitespace-pre-line font-mono bg-white/5 p-3 rounded-xl border border-white/5">
+                      {previewModalResource.answer || previewModalResource.description || 'No model answer provided.'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {previewModalResource.type === 'flashcards' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold uppercase ${
+                      previewModalResource.difficulty === 'hard'
+                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                        : previewModalResource.difficulty === 'easy'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    }`}>
+                      Difficulty: {previewModalResource.difficulty || 'medium'}
+                    </span>
+                    <span className="text-xs text-purple-300 font-mono">
+                      Click card below to flip between Front and Back
+                    </span>
+                  </div>
+
+                  <div
+                    onClick={() => setPreviewFlipped(!previewFlipped)}
+                    className="min-h-[260px] p-8 rounded-3xl bg-gradient-to-br from-[#1E1238] to-[#111A30] border border-purple-500/30 shadow-2xl flex flex-col items-center justify-center text-center cursor-pointer select-none transition hover:border-purple-400/60 hover:scale-[1.01]"
+                  >
+                    <span className="text-[10px] font-mono uppercase tracking-widest text-purple-400 mb-2">
+                      {previewFlipped ? 'Answer (Back of Card)' : 'Question (Front of Card)'}
+                    </span>
+                    <h4 className="text-base font-bold text-white max-w-lg leading-relaxed">
+                      {previewFlipped ? previewModalResource.answer : (previewModalResource.question || previewModalResource.title)}
+                    </h4>
+                    <span className="mt-4 text-[11px] text-slate-400 flex items-center gap-1 font-mono">
+                      <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                      Tap to flip
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-[#1F2E47]">
+              <button
+                type="button"
+                onClick={() => setPreviewModalResource(null)}
+                className="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition"
+              >
+                Close Preview
               </button>
             </div>
           </div>
@@ -2592,6 +3635,555 @@ export const ResourcePublishingPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Presentation Modal */}
+      {editingPresentation && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingPresentation(null);
+          }}
+        >
+          <div className="bg-[#101A2D] rounded-3xl border border-[#1F2E47] max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl relative animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-[#1F2E47] pb-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-amber-400" />
+                Edit PPT Presentation
+              </h3>
+              <button onClick={() => setEditingPresentation(null)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Title *</label>
+                <input
+                  type="text"
+                  value={editPresTitle}
+                  onChange={(e) => setEditPresTitle(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-amber-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={editPresDesc}
+                  onChange={(e) => setEditPresDesc(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-white outline-none focus:border-amber-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Presentation URL *</label>
+                <input
+                  type="url"
+                  value={editPresUrl}
+                  onChange={(e) => setEditPresUrl(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-amber-400 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Total Slides</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editPresTotalSlides}
+                  onChange={(e) => setEditPresTotalSlides(parseInt(e.target.value, 10) || 1)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-amber-400 font-mono"
+                />
+              </div>
+
+              {/* Release Schedule Selector inside Edit Presentation */}
+              <div className="p-4 bg-[#15233A] rounded-2xl border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white uppercase font-mono flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                    RELEASE &amp; PUBLISHING AUTOMATION
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/20 text-amber-300 border-amber-500/40">
+                    Mode: {editPresReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editPresReleaseAction === 'release'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_pres_release_action"
+                      checked={editPresReleaseAction === 'release'}
+                      onChange={() => setEditPresReleaseAction('release')}
+                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">RELEASE Immediately</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Instantly available to students</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editPresReleaseAction === 'hold'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_pres_release_action"
+                      checked={editPresReleaseAction === 'hold'}
+                      onChange={() => setEditPresReleaseAction('hold')}
+                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp</div>
+                    </div>
+                  </label>
+                </div>
+
+                {editPresReleaseAction === 'hold' && (
+                  <div className="p-3 bg-[#0A101D] rounded-xl border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
+                      <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        Scheduled Publishing Time
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#00A3FF]/20 text-[#00A3FF] border border-[#00A3FF]/40">
+                        Timezone: Asia/Kolkata (IST)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Date *
+                        </label>
+                        <input
+                          type="date"
+                          value={editPresScheduleDate}
+                          onChange={(e) => setEditPresScheduleDate(e.target.value)}
+                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-[#F0F5FF] outline-none focus:border-amber-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Time (IST) *
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Edit Presentation Hour"
+                            value={editPresScheduleHour}
+                            onChange={(e) => setEditPresScheduleHour(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-amber-400"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                              <option key={h} value={h} className="bg-[#11192A]">{h}</option>
+                            ))}
+                          </select>
+                          <span className="text-white font-bold">:</span>
+                          <select
+                            aria-label="Edit Presentation Minute"
+                            value={editPresScheduleMinute}
+                            onChange={(e) => setEditPresScheduleMinute(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-amber-400"
+                          >
+                            {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                              <option key={m} value={m} className="bg-[#11192A]">{m}</option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center rounded-xl bg-[#15233A] border border-[#1F2E47] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditPresSchedulePeriod('AM')}
+                              className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editPresSchedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              AM
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditPresSchedulePeriod('PM')}
+                              className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editPresSchedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              PM
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-[#9BAAC2] font-mono bg-white/5 p-2 rounded-lg">
+                      Will auto-release on: <strong className="text-white">{editPresScheduleDate} at {editPresScheduleHour}:{editPresScheduleMinute} {editPresSchedulePeriod} (IST)</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#1F2E47]">
+              <button
+                type="button"
+                onClick={() => setEditingPresentation(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[#9BAAC2] bg-[#15233A]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!editPresTitle.trim()) return;
+                  const isReleased = editPresReleaseAction === 'release';
+                  let scheduledIso: string | undefined = undefined;
+                  if (!isReleased) {
+                    let hour24 = parseInt(editPresScheduleHour, 10) || 10;
+                    if (editPresSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+                    if (editPresSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+                    const hourStr = String(hour24).padStart(2, '0');
+                    const minStr = String(parseInt(editPresScheduleMinute, 10) || 0).padStart(2, '0');
+                    const scheduledMs = new Date(`${editPresScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+                    if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      return;
+                    }
+                    scheduledIso = new Date(scheduledMs).toISOString();
+                  }
+
+                  try {
+                    await dataService.updatePresentation(editingPresentation.id, {
+                      title: editPresTitle.trim(),
+                      description: editPresDesc.trim(),
+                      ppt_url: editPresUrl.trim(),
+                      total_slides: editPresTotalSlides || 1,
+                      release_status: isReleased ? 'released' : 'scheduled',
+                      is_published: isReleased,
+                      scheduled_release_at: scheduledIso,
+                      released_at: isReleased ? (editingPresentation.released_at || new Date().toISOString()) : undefined,
+                      published_at: isReleased ? (editingPresentation.published_at || new Date().toISOString()) : undefined,
+                    });
+                    setEditingPresentation(null);
+                    await dataService.syncPresentationsFromSupabase();
+                    loadData();
+                    setFeedback({
+                      type: 'success',
+                      message: `Presentation "${editPresTitle.trim()}" updated successfully! Mode: ${
+                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editPresScheduleDate} at ${editPresScheduleHour}:${editPresScheduleMinute} ${editPresSchedulePeriod} (IST)`
+                      }`
+                    });
+                    setTimeout(() => setFeedback(null), 3500);
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err?.message || 'Failed to update presentation.' });
+                  }
+                }}
+                className="px-5 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Learning Resource (Notes & Docs) Modal */}
+      {editingLearningResource && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingLearningResource(null);
+          }}
+        >
+          <div className="bg-[#101A2D] rounded-3xl border border-[#1F2E47] max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl relative animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-[#1F2E47] pb-3">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-blue-400" />
+                Edit Notes / Document Resource
+              </h3>
+              <button onClick={() => setEditingLearningResource(null)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Title *</label>
+                <input
+                  type="text"
+                  value={editLrTitle}
+                  onChange={(e) => setEditLrTitle(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-blue-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Document URL *</label>
+                <input
+                  type="url"
+                  value={editLrUrl}
+                  onChange={(e) => setEditLrUrl(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-blue-400 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Resource Type</label>
+                <select
+                  aria-label="Edit Notes Resource Type"
+                  value={editLrResourceType}
+                  onChange={(e) => setEditLrResourceType(e.target.value as any)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-blue-400"
+                >
+                  <option value="notes">Notes</option>
+                  <option value="pdf">PDF</option>
+                  <option value="document">Document</option>
+                </select>
+              </div>
+
+              {/* Release Schedule Selector inside Edit Notes */}
+              <div className="p-4 bg-[#15233A] rounded-2xl border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white uppercase font-mono flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                    RELEASE &amp; PUBLISHING AUTOMATION
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-blue-500/20 text-blue-300 border-blue-500/40">
+                    Mode: {editLrReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editLrReleaseAction === 'release'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_lr_release_action"
+                      checked={editLrReleaseAction === 'release'}
+                      onChange={() => setEditLrReleaseAction('release')}
+                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">RELEASE Immediately</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Instantly available to students</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editLrReleaseAction === 'hold'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
+                      : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_lr_release_action"
+                      checked={editLrReleaseAction === 'hold'}
+                      onChange={() => setEditLrReleaseAction('hold')}
+                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp</div>
+                    </div>
+                  </label>
+                </div>
+
+                {editLrReleaseAction === 'hold' && (
+                  <div className="p-3 bg-[#0A101D] rounded-xl border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
+                      <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        Scheduled Publishing Time
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#00A3FF]/20 text-[#00A3FF] border border-[#00A3FF]/40">
+                        Timezone: Asia/Kolkata (IST)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Date *
+                        </label>
+                        <input
+                          type="date"
+                          value={editLrScheduleDate}
+                          onChange={(e) => setEditLrScheduleDate(e.target.value)}
+                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-[#F0F5FF] outline-none focus:border-blue-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Time (IST) *
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Edit Learning Resource Hour"
+                            value={editLrScheduleHour}
+                            onChange={(e) => setEditLrScheduleHour(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-blue-400"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                              <option key={h} value={h} className="bg-[#11192A]">{h}</option>
+                            ))}
+                          </select>
+                          <span className="text-white font-bold">:</span>
+                          <select
+                            aria-label="Edit Learning Resource Minute"
+                            value={editLrScheduleMinute}
+                            onChange={(e) => setEditLrScheduleMinute(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-blue-400"
+                          >
+                            {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                              <option key={m} value={m} className="bg-[#11192A]">{m}</option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center rounded-xl bg-[#15233A] border border-[#1F2E47] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditLrSchedulePeriod('AM')}
+                              className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editLrSchedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              AM
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditLrSchedulePeriod('PM')}
+                              className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editLrSchedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              PM
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-[#9BAAC2] font-mono bg-white/5 p-2 rounded-lg">
+                      Will auto-release on: <strong className="text-white">{editLrScheduleDate} at {editLrScheduleHour}:{editLrScheduleMinute} {editLrSchedulePeriod} (IST)</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#1F2E47]">
+              <button
+                type="button"
+                onClick={() => setEditingLearningResource(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[#9BAAC2] bg-[#15233A]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!editLrTitle.trim()) return;
+                  const isReleased = editLrReleaseAction === 'release';
+                  let scheduledIso: string | undefined = undefined;
+                  if (!isReleased) {
+                    let hour24 = parseInt(editLrScheduleHour, 10) || 10;
+                    if (editLrSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+                    if (editLrSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+                    const hourStr = String(hour24).padStart(2, '0');
+                    const minStr = String(parseInt(editLrScheduleMinute, 10) || 0).padStart(2, '0');
+                    const scheduledMs = new Date(`${editLrScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+                    if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      return;
+                    }
+                    scheduledIso = new Date(scheduledMs).toISOString();
+                  }
+
+                  try {
+                    await dataService.updateLearningResource(editingLearningResource.id, {
+                      title: editLrTitle.trim(),
+                      url: editLrUrl.trim(),
+                      resource_type: editLrResourceType,
+                      release_status: isReleased ? 'released' : 'scheduled',
+                      scheduled_release_at: scheduledIso,
+                      released_at: isReleased ? (editingLearningResource.released_at || new Date().toISOString()) : undefined,
+                      published_at: isReleased ? (editingLearningResource.published_at || new Date().toISOString()) : undefined,
+                    });
+                    setEditingLearningResource(null);
+                    await dataService.syncLearningResourcesFromSupabase();
+                    loadData();
+                    setFeedback({
+                      type: 'success',
+                      message: `Notes resource "${editLrTitle.trim()}" updated successfully! Mode: ${
+                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editLrScheduleDate} at ${editLrScheduleHour}:${editLrScheduleMinute} ${editLrSchedulePeriod} (IST)`
+                      }`
+                    });
+                    setTimeout(() => setFeedback(null), 3500);
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err?.message || 'Failed to update notes resource.' });
+                  }
+                }}
+                className="px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-500"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isDeleting) setDeletingItem(null);
+          }}
+        >
+          <div className="bg-[#101A2D] rounded-3xl border border-[#1F2E47] max-w-md w-full p-6 space-y-4 shadow-2xl relative animate-scaleUp">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Delete Learning Resource?</h3>
+                <span className="text-[11px] font-mono text-rose-400 uppercase font-semibold">
+                  {deletingItem.type.toUpperCase()} • Permanent Action
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#9BAAC2] leading-relaxed">
+              Are you sure you want to permanently delete <strong className="text-white">&ldquo;{deletingItem.title}&rdquo;</strong> from Supabase?
+              This will remove the record from the database and immediately revoke student access. Associated storage files will be cleaned up safely.
+            </p>
+
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-[#1F2E47]">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeletingItem(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[#9BAAC2] hover:text-white bg-[#15233A] hover:bg-[#1E2E4A] transition disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 transition disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeleting ? 'Deleting...' : 'Confirm Delete'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

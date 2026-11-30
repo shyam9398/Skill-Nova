@@ -11,7 +11,10 @@ import {
   BookOpen,
   Sparkles,
   Layers,
-  Radio
+  Radio,
+  Lock,
+  Presentation,
+  HelpCircle
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 import type { LearningResource, Course } from '../../types';
@@ -26,6 +29,10 @@ export const StudentResourcesFeedPage: React.FC = () => {
   useEffect(() => {
     void dataService.syncTopicsFromSupabase();
     void dataService.syncCoursesFromSupabase();
+    void dataService.syncPresentationsFromSupabase();
+    void dataService.syncLearningResourcesFromSupabase();
+    void dataService.syncFlashcardsFromSupabase();
+    void dataService.syncInterviewQuestionsFromSupabase();
     // Initial fetch
     setResources(dataService.getResources());
     setCourses(dataService.getCourses());
@@ -42,8 +49,11 @@ export const StudentResourcesFeedPage: React.FC = () => {
   const filtered = resources.filter(res => {
     const matchesCourse = selectedCourseFilter === 'all' || res.courseId === selectedCourseFilter;
     const matchesType = selectedTypeFilter === 'all' || 
-      (selectedTypeFilter === 'recording' && !!res.recordingUrl) ||
-      (selectedTypeFilter === 'notes' && !!res.driveNotesUrl);
+      (selectedTypeFilter === 'recording' && (!!res.recordingUrl || res.resourceType === 'recording' || res.resourceType === 'video')) ||
+      (selectedTypeFilter === 'notes' && (!!res.driveNotesUrl || res.resourceType === 'notes')) ||
+      (selectedTypeFilter === 'ppt' && (!!res.pptUrl || res.resourceType === 'ppt')) ||
+      (selectedTypeFilter === 'interview' && res.resourceType === 'interview') ||
+      (selectedTypeFilter === 'flashcards' && res.resourceType === 'flashcards');
     const matchesSearch = 
       res.topicTitle.toLowerCase().includes(searchQuery.toLowerCase()) ||
       res.courseName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -120,7 +130,31 @@ export const StudentResourcesFeedPage: React.FC = () => {
                 selectedTypeFilter === 'notes' ? 'bg-[#397BFF] text-white' : 'text-[#9BAAC2] hover:text-[#F0F5FF]'
               }`}
             >
-              Notes / PDFs
+              Notes / Docs
+            </button>
+            <button
+              onClick={() => setSelectedTypeFilter('ppt')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                selectedTypeFilter === 'ppt' ? 'bg-[#397BFF] text-white' : 'text-[#9BAAC2] hover:text-[#F0F5FF]'
+              }`}
+            >
+              PPT Slides
+            </button>
+            <button
+              onClick={() => setSelectedTypeFilter('interview')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                selectedTypeFilter === 'interview' ? 'bg-[#397BFF] text-white' : 'text-[#9BAAC2] hover:text-[#F0F5FF]'
+              }`}
+            >
+              Interview Q&As
+            </button>
+            <button
+              onClick={() => setSelectedTypeFilter('flashcards')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                selectedTypeFilter === 'flashcards' ? 'bg-[#397BFF] text-white' : 'text-[#9BAAC2] hover:text-[#F0F5FF]'
+              }`}
+            >
+              Flashcards
             </button>
           </div>
         </div>
@@ -137,9 +171,21 @@ export const StudentResourcesFeedPage: React.FC = () => {
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 {/* Left: Info */}
                 <div className="flex items-start gap-4">
-                  <div className="w-12 h-12 rounded-2xl bg-[#101A2D] border border-white/5 flex items-center justify-center flex-shrink-0 text-[#77B4FF] group-hover:scale-105 transition">
-                    {item.recordingUrl ? (
+                  <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center flex-shrink-0 transition group-hover:scale-105 ${
+                    item.isHeld
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                      : 'bg-[#101A2D] border-white/5 text-[#77B4FF]'
+                  }`}>
+                    {item.isHeld ? (
+                      <Lock className="w-6 h-6 text-amber-400" />
+                    ) : item.resourceType === 'interview' ? (
+                      <HelpCircle className="w-6 h-6 text-emerald-400" />
+                    ) : item.resourceType === 'flashcards' ? (
+                      <BookOpen className="w-6 h-6 text-purple-400" />
+                    ) : item.recordingUrl ? (
                       <Video className="w-6 h-6 text-[#397BFF]" />
+                    ) : item.pptUrl ? (
+                      <Presentation className="w-6 h-6 text-indigo-400" />
                     ) : (
                       <FileText className="w-6 h-6 text-[#77B4FF]" />
                     )}
@@ -153,15 +199,22 @@ export const StudentResourcesFeedPage: React.FC = () => {
                       <span className="text-xs text-[#9BAAC2] font-mono flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5 text-[#397BFF]" /> {item.publishedAt}
                       </span>
-                      {index === 0 && (
+                      {item.isHeld && (
+                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                          <Lock className="w-3 h-3 text-amber-400" />
+                          Locked (On Hold)
+                        </span>
+                      )}
+                      {!item.isHeld && index === 0 && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 uppercase tracking-wider">
                           Newest
                         </span>
                       )}
                     </div>
 
-                    <h3 className="text-base font-bold text-[#F0F5FF] group-hover:text-[#77B4FF] transition">
+                    <h3 className="text-base font-bold text-[#F0F5FF] group-hover:text-[#77B4FF] transition flex items-center gap-2">
                       {item.topicTitle}
+                      {item.isHeld && <Lock className="w-4 h-4 text-amber-400 inline shrink-0" />}
                     </h3>
 
                     <p className="text-xs text-[#9BAAC2] line-clamp-2 max-w-2xl leading-relaxed">
@@ -170,24 +223,38 @@ export const StudentResourcesFeedPage: React.FC = () => {
 
                     {/* Indicators */}
                     <div className="flex items-center gap-3 pt-1 text-xs">
-                      {item.recordingUrl ? (
-                        <span className="text-emerald-400 flex items-center gap-1 font-medium text-[11px]">
-                          ● Recording Available
+                      {item.isHeld ? (
+                        <span className="text-amber-400 flex items-center gap-1 font-medium text-[11px]">
+                          <Lock className="w-3 h-3" /> Resource content will unlock when released by mentor
                         </span>
                       ) : (
-                        <span className="text-[#9BAAC2] flex items-center gap-1 text-[11px]">
-                          ○ No Recording
-                        </span>
-                      )}
+                        <>
+                          {item.recordingUrl ? (
+                            <span className="text-emerald-400 flex items-center gap-1 font-medium text-[11px]">
+                              ● Recording Available
+                            </span>
+                          ) : (
+                            <span className="text-[#9BAAC2] flex items-center gap-1 text-[11px]">
+                              ○ No Recording
+                            </span>
+                          )}
 
-                      {item.driveNotesUrl ? (
-                        <span className="text-blue-400 flex items-center gap-1 font-medium text-[11px]">
-                          ● Notes Attached
-                        </span>
-                      ) : (
-                        <span className="text-[#9BAAC2] flex items-center gap-1 text-[11px]">
-                          ○ No Drive Notes
-                        </span>
+                          {item.driveNotesUrl ? (
+                            <span className="text-blue-400 flex items-center gap-1 font-medium text-[11px]">
+                              ● Full Notes Attached
+                            </span>
+                          ) : (
+                            <span className="text-[#9BAAC2] flex items-center gap-1 text-[11px]">
+                              ○ No Drive Notes
+                            </span>
+                          )}
+
+                          {item.pptUrl && (
+                            <span className="text-indigo-400 flex items-center gap-1 font-medium text-[11px]">
+                              ● Slides Attached
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -195,26 +262,45 @@ export const StudentResourcesFeedPage: React.FC = () => {
 
                 {/* Right: Actions */}
                 <div className="flex items-center gap-2 self-end md:self-center flex-shrink-0">
-                  {item.recordingUrl && (
-                    <a
-                      href={item.recordingUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl bg-[#397BFF] hover:bg-[#397BFF]/90 text-white text-xs font-bold flex items-center gap-2 shadow-[0_0_15px_rgba(57,123,255,0.3)] transition"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" /> Watch Recording
-                    </a>
-                  )}
+                  {item.isHeld ? (
+                    <div className="px-4 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center gap-1.5 shadow-sm">
+                      <Lock className="w-3.5 h-3.5" /> Locked (On Hold)
+                    </div>
+                  ) : (
+                    <>
+                      {item.recordingUrl && (
+                        <a
+                          href={item.recordingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2 rounded-xl bg-[#397BFF] hover:bg-[#397BFF]/90 text-white text-xs font-bold flex items-center gap-2 shadow-[0_0_15px_rgba(57,123,255,0.3)] transition"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" /> Watch Recording
+                        </a>
+                      )}
 
-                  {item.driveNotesUrl && (
-                    <a
-                      href={item.driveNotesUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl bg-[#101A2D] hover:bg-[#080E1C] border border-white/10 text-[#F0F5FF] text-xs font-semibold flex items-center gap-2 transition"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-[#77B4FF]" /> Drive Notes <ExternalLink className="w-3 h-3 text-[#9BAAC2]" />
-                    </a>
+                      {item.driveNotesUrl && (
+                        <a
+                          href={item.driveNotesUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2 rounded-xl bg-[#101A2D] hover:bg-[#080E1C] border border-white/10 text-[#F0F5FF] text-xs font-semibold flex items-center gap-2 transition"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-[#77B4FF]" /> Read Full Document <ExternalLink className="w-3 h-3 text-[#9BAAC2]" />
+                        </a>
+                      )}
+
+                      {item.pptUrl && (
+                        <a
+                          href={item.pptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-xs font-semibold flex items-center gap-2 transition"
+                        >
+                          <Presentation className="w-3.5 h-3.5 text-indigo-400" /> View Deck <ExternalLink className="w-3 h-3 text-slate-400" />
+                        </a>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

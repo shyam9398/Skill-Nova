@@ -26,6 +26,7 @@ import type {
   StudentAccessRequest,
   Presentation,
   PresentationSlideAllocation,
+  DbLearningResource,
   Quiz,
   QuizQuestionItem,
   QuizLeaderboardEntry,
@@ -477,103 +478,9 @@ export const INITIAL_SUB_MODULES: CourseSubModule[] = [
   },
 ];
 
-export const INITIAL_PRESENTATIONS: Presentation[] = [
-  {
-    id: "pres-fs-1",
+export const INITIAL_PRESENTATIONS: Presentation[] = [];
 
-    course_id: "course-fs-101",
-
-    module_id: "mod-fs-1",
-
-    sub_module_id: "submod-fs-1-1",
-
-    title: "TypeScript 5.5 Enterprise Architecture Masterclass",
-
-    description:
-      "Comprehensive 30-slide lecture slide deck covering Type Systems, Generics, and Production React Design.",
-
-    original_file_path: "presentations/typescript-masterclass-2026.pptx",
-
-    ppt_url:
-      "https://skillnova-cdn.internal/slides/typescript-masterclass-2026.pptx",
-
-    total_slides: 30,
-
-    uploaded_by: "admin@skillnova.edu",
-
-    created_at: "2026-02-20T10:00:00Z",
-  },
-];
-
-export const INITIAL_SLIDE_ALLOCATIONS: PresentationSlideAllocation[] = [
-  {
-    id: "alloc-1",
-
-    presentation_id: "pres-fs-1",
-
-    sub_module_id: "submod-fs-1-1",
-
-    start_slide: 1,
-
-    end_slide: 4,
-
-    release_status: "released",
-
-    released_at: "2026-02-20T10:30:00Z",
-
-    released_by: "Administrator",
-  },
-
-  {
-    id: "alloc-2",
-
-    presentation_id: "pres-fs-1",
-
-    sub_module_id: "submod-fs-1-2",
-
-    start_slide: 5,
-
-    end_slide: 8,
-
-    release_status: "released",
-
-    released_at: "2026-02-21T10:30:00Z",
-
-    released_by: "Administrator",
-  },
-
-  {
-    id: "alloc-3",
-
-    presentation_id: "pres-fs-1",
-
-    sub_module_id: "submod-fs-1-3",
-
-    start_slide: 9,
-
-    end_slide: 15,
-
-    release_status: "scheduled",
-
-    scheduled_release_at: "2026-11-03T10:00:00+05:30",
-
-    released_by: "Administrator",
-  },
-
-  {
-    id: "alloc-4",
-
-    presentation_id: "pres-fs-1",
-
-    sub_module_id: "submod-fs-1-4",
-
-    start_slide: 16,
-
-    end_slide: 22,
-
-    release_status: "locked",
-  },
-];
+export const INITIAL_SLIDE_ALLOCATIONS: PresentationSlideAllocation[] = [];
 
 export const INITIAL_QUIZ_LIST: Quiz[] = [
   {
@@ -1189,6 +1096,8 @@ class DataService {
 
   private topics: Topic[] = [];
 
+  private learningResources: DbLearningResource[] = [];
+
   private flashcards: Flashcard[] = [];
 
   private quizzes: QuizQuestion[] = [];
@@ -1299,7 +1208,7 @@ class DataService {
 
   private replyInFlight = new Set<string>();
 
-  private isValidUuid(id?: string | null): id is string {
+  public isValidUuid(id?: string | null): id is string {
     return (
       typeof id === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
@@ -1413,6 +1322,8 @@ class DataService {
           id.startsWith("top-fs-") ||
           id.startsWith("top-ai-") ||
           id.startsWith("submod-fs-") ||
+          id.startsWith("pres-") ||
+          id.startsWith("alloc-") ||
           id.startsWith("log-seed-")
         );
       };
@@ -1425,9 +1336,13 @@ class DataService {
 
       this.subModules = getOrInit<CourseSubModule[]>("subModules", []).filter((sm) => !isLegacyMockId(sm.id));
 
-      this.presentations = getOrInit<Presentation[]>("presentations", []);
+      this.presentations = isLiveSupabaseConfigured
+        ? []
+        : getOrInit<Presentation[]>("presentations", []).filter((p) => !isLegacyMockId(p.id));
 
-      this.slideAllocations = getOrInit<PresentationSlideAllocation[]>("slideAllocations", []);
+      this.slideAllocations = isLiveSupabaseConfigured
+        ? []
+        : getOrInit<PresentationSlideAllocation[]>("slideAllocations", []).filter((sa) => !isLegacyMockId(sa.presentation_id));
 
       this.topics = isLiveSupabaseConfigured
         ? []
@@ -1440,6 +1355,8 @@ class DataService {
       this.interviews = [];
 
       if (isLiveSupabaseConfigured) {
+        localStorage.removeItem("skillnova_presentations");
+        localStorage.removeItem("skillnova_slideAllocations");
         localStorage.removeItem("skillnova_flashcards");
         localStorage.removeItem("skillnova_interviews");
         localStorage.removeItem("skillnova_aiJobs");
@@ -1697,6 +1614,7 @@ class DataService {
           this.syncPracticalSubmissionsFromSupabase(),
           this.syncFlashcardsFromSupabase(),
           this.syncInterviewQuestionsFromSupabase(),
+          this.syncLearningResourcesFromSupabase(),
           this.syncAIJobsFromSupabase(),
           this.syncAuditLogsFromSupabase(),
         ]);
@@ -1797,6 +1715,7 @@ class DataService {
       .on("postgres_changes", { event: "*", schema: "public", table: "practical_submissions" }, onSync("practicals", () => this.syncPracticalSubmissionsFromSupabase()))
       .on("postgres_changes", { event: "*", schema: "public", table: "flashcards" }, onSync("flashcards", () => this.syncFlashcardsFromSupabase()))
       .on("postgres_changes", { event: "*", schema: "public", table: "interview_questions" }, onSync("interviews", () => this.syncInterviewQuestionsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "learning_resources" }, onSync("learning_resources", () => this.syncLearningResourcesFromSupabase()))
       .on("postgres_changes", { event: "*", schema: "public", table: "announcements" }, onSync("notifications", () => this.syncNotificationsFromSupabase()))
       .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, onSync("users", () => this.syncUsersFromSupabase()))
       .on("postgres_changes", { event: "*", schema: "public", table: "students" }, onSync("users", () => this.syncUsersFromSupabase()))
@@ -2020,6 +1939,18 @@ class DataService {
           uploaded_by: p.uploaded_by,
 
           created_at: p.created_at || new Date().toISOString(),
+
+          release_status: p.release_status || (p.is_published === false ? 'held' : 'released'),
+
+          is_published: p.is_published ?? true,
+
+          scheduled_release_at: p.scheduled_release_at || undefined,
+
+          released_at: p.released_at || undefined,
+
+          published_at: p.published_at || undefined,
+
+          updated_at: p.updated_at || undefined,
         }));
 
         this.presentations = remotePres;
@@ -2030,6 +1961,42 @@ class DataService {
       }
     } catch (e) {
       console.warn("Sync presentations error:", e);
+    }
+  }
+
+  public async syncLearningResourcesFromSupabase(force = false) {
+    if (!isLiveSupabaseConfigured) return;
+
+    try {
+      const { data, error } = await supabase
+        .from("learning_resources")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        this.learningResources = data.map((lr: any) => ({
+          id: lr.id,
+          topic_id: lr.topic_id,
+          course_id: lr.course_id,
+          module_id: lr.module_id || undefined,
+          title: lr.title,
+          resource_type: lr.resource_type || "notes",
+          url: lr.url,
+          is_external: lr.is_external ?? false,
+          file_size_bytes: lr.file_size_bytes || undefined,
+          published_at: lr.published_at || lr.created_at,
+          release_status: lr.release_status || "released",
+          scheduled_release_at: lr.scheduled_release_at || undefined,
+          released_at: lr.released_at || undefined,
+          created_at: lr.created_at || new Date().toISOString(),
+          updated_at: lr.updated_at || lr.created_at,
+        }));
+
+        this.saveToStorage("learning_resources", this.learningResources);
+        this.notifySubscribers();
+      }
+    } catch (e) {
+      console.warn("Sync learning_resources error:", e);
     }
   }
 
@@ -3016,7 +2983,7 @@ class DataService {
       try {
         const { data, error } = await supabase
           .from("flashcards")
-          .select("*, topics(id, title, course_id, module_id, sub_module_id)")
+          .select("*")
           .order("created_at", { ascending: false });
 
         if (error) {
@@ -3029,14 +2996,14 @@ class DataService {
 
         if (Array.isArray(data)) {
           this.flashcards = data.map((fc: any) => {
-            const linkedTopic = fc.topics || this.topics.find((t) => t.id === fc.topic_id);
+            const linkedTopic = this.topics.find((t) => t.id === fc.topic_id);
             return {
               id: fc.id,
               topic_id: fc.topic_id || null,
               job_id: fc.job_id || null,
-              topic_title: linkedTopic?.title || undefined,
-              module_id: linkedTopic?.module_id || undefined,
-              course_id: linkedTopic?.course_id || undefined,
+              topic_title: fc.title || linkedTopic?.title || undefined,
+              module_id: fc.module_id || linkedTopic?.module_id || undefined,
+              course_id: fc.course_id || linkedTopic?.course_id || undefined,
               question: fc.question,
               answer: fc.answer,
               difficulty: fc.difficulty || "medium",
@@ -3086,7 +3053,7 @@ class DataService {
       try {
         const { data, error } = await supabase
           .from("interview_questions")
-          .select("*, topics(id, title, course_id, module_id, sub_module_id)")
+          .select("*")
           .order("created_at", { ascending: false });
 
         if (error) {
@@ -3099,14 +3066,14 @@ class DataService {
 
         if (Array.isArray(data)) {
           this.interviews = data.map((iq: any) => {
-            const linkedTopic = iq.topics || this.topics.find((t) => t.id === iq.topic_id);
+            const linkedTopic = this.topics.find((t) => t.id === iq.topic_id);
             return {
               id: iq.id,
               topic_id: iq.topic_id || null,
               job_id: iq.job_id || null,
               course_id: iq.course_id || linkedTopic?.course_id || null,
-              module_id: linkedTopic?.module_id || undefined,
-              topic_title: linkedTopic?.title || undefined,
+              module_id: iq.module_id || linkedTopic?.module_id || undefined,
+              topic_title: iq.title || linkedTopic?.title || undefined,
               role_category: iq.role_category || "Full Stack Engineer",
               question: iq.question,
               model_answer: iq.model_answer,
@@ -5556,12 +5523,22 @@ class DataService {
 
   public getReleasedTopics(courseId?: string): Topic[] {
     this.checkScheduledReleases();
+    const nowMs = Date.now();
 
-    let list = this.topics.filter(
-      (t) =>
+    let list = this.topics.filter((t) => {
+      if (t.release_status === "scheduled" || t.release_status === "pending") {
+        return Boolean(t.scheduled_release_at && new Date(t.scheduled_release_at).getTime() <= nowMs);
+      }
+      if (t.release_status === "held" || t.release_status === "hold") {
+        return true;
+      }
+      return (
         t.release_status === "released" ||
-        (!t.release_status && t.is_published),
-    );
+        t.release_status === "published" ||
+        t.release_status === "active" ||
+        (!t.release_status && t.is_published)
+      );
+    });
 
     if (courseId) {
       list = list.filter((t) => t.course_id === courseId);
@@ -5776,6 +5753,8 @@ class DataService {
     moduleId?: string,
     subModuleId?: string,
   ): Presentation[] {
+    const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
+    const nowMs = Date.now();
     let list = this.presentations;
 
     if (courseId) {
@@ -5788,9 +5767,7 @@ class DataService {
 
     if (subModuleId) {
       const presIdsWithAlloc = this.slideAllocations
-
         .filter((a) => a.sub_module_id === subModuleId)
-
         .map((a) => a.presentation_id);
 
       list = list.filter(
@@ -5799,12 +5776,35 @@ class DataService {
       );
     }
 
+    if (!isStaff) {
+      list = list.filter((p) => {
+        if (p.is_published === false) return false;
+        if (p.release_status === "held" || p.release_status === "hold" || p.release_status === "on_hold") return false;
+        if (p.release_status === "scheduled" || p.release_status === "pending") {
+          return Boolean(p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() <= nowMs);
+        }
+        return true;
+      });
+    }
+
     return list.map((p) => ({
       ...p,
-
       allocations: this.slideAllocations.filter(
         (a) => a.presentation_id === p.id,
       ),
+    }));
+  }
+
+  public getAllAdminPresentations(
+    courseId?: string,
+    moduleId?: string,
+  ): Presentation[] {
+    let list = this.presentations;
+    if (courseId) list = list.filter((p) => p.course_id === courseId);
+    if (moduleId) list = list.filter((p) => p.module_id === moduleId);
+    return list.map((p) => ({
+      ...p,
+      allocations: this.slideAllocations.filter((a) => a.presentation_id === p.id),
     }));
   }
 
@@ -5815,7 +5815,6 @@ class DataService {
 
     return {
       ...p,
-
       allocations: this.slideAllocations.filter(
         (a) => a.presentation_id === p.id,
       ),
@@ -5825,201 +5824,386 @@ class DataService {
   public async addPresentation(
     presData: Partial<Presentation>,
   ): Promise<Presentation> {
-    const courseId =
-      presData.course_id ||
-      this.courses[0]?.id ||
-      "c0000000-0000-0000-0000-000000000101";
+    const courseId = presData.course_id || this.courses[0]?.id;
+    const moduleId = presData.module_id || this.modules[0]?.id;
 
-    const moduleId =
-      presData.module_id ||
-      this.modules[0]?.id ||
-      "m0000000-0000-0000-0000-000000000101";
-
-    let newPres: Presentation = {
-      id: `pres-${Date.now()}`,
-
-      course_id: courseId,
-
-      module_id: moduleId,
-
-      sub_module_id: presData.sub_module_id,
-
-      title: presData.title || "Untitled Presentation",
-
-      description: presData.description || "",
-
-      original_file_path: presData.original_file_path || "",
-
-      ppt_url: presData.ppt_url || "",
-
-      total_slides: Number(presData.total_slides) || 10,
-
-      uploaded_by:
-        presData.uploaded_by ||
-        this.currentUser?.email ||
-        "admin@skillnova.edu",
-
-      created_at: new Date().toISOString(),
-    };
-
-    if (isLiveSupabaseConfigured) {
-      try {
-        const { data, error } = await supabase
-          .from("presentations")
-          .insert({
-            course_id: ensureUuid(courseId),
-
-            module_id: ensureUuid(moduleId),
-
-            sub_module_id: presData.sub_module_id
-              ? ensureUuid(presData.sub_module_id)
-              : null,
-
-            title: newPres.title,
-
-            description: newPres.description,
-
-            original_file_path: newPres.original_file_path,
-
-            ppt_url: newPres.ppt_url,
-
-            total_slides: newPres.total_slides,
-
-            uploaded_by: ensureUuid(this.currentUser?.id),
-          })
-          .select()
-          .single();
-
-        if (!error && data) {
-          newPres.id = data.id;
-        } else {
-          console.warn(
-            "[SkillNova Supabase] addPresentation note:",
-            error?.message,
-          );
-        }
-      } catch (e) {
-        console.warn("[SkillNova Supabase] addPresentation error:", e);
-      }
+    if (!courseId || !this.isValidUuid(courseId)) {
+      throw new Error("Valid course UUID is required for presentations.");
+    }
+    if (!moduleId || !this.isValidUuid(moduleId)) {
+      throw new Error("Valid module UUID is required for presentations.");
     }
 
-    this.presentations.unshift(newPres);
+    const isPublished = presData.is_published !== false;
+    const releaseStatus = presData.release_status || (isPublished ? "released" : "scheduled");
+    const scheduledReleaseAt = presData.scheduled_release_at || null;
+    const effectiveUploadedBy = this.isValidUuid(this.currentUser?.id) ? this.currentUser?.id : null;
 
+    if (isLiveSupabaseConfigured) {
+      const insertPayload: Record<string, any> = {
+        course_id: courseId,
+        module_id: moduleId,
+        sub_module_id: presData.sub_module_id && this.isValidUuid(presData.sub_module_id) ? presData.sub_module_id : null,
+        title: (presData.title || "Untitled Presentation").trim(),
+        description: (presData.description || "").trim(),
+        original_file_path: presData.original_file_path || null,
+        ppt_url: (presData.ppt_url || "").trim(),
+        total_slides: Number(presData.total_slides) || 1,
+        uploaded_by: effectiveUploadedBy,
+        release_status: releaseStatus,
+        is_published: isPublished,
+        scheduled_release_at: scheduledReleaseAt,
+        released_at: isPublished ? new Date().toISOString() : null,
+        published_at: isPublished ? new Date().toISOString() : null,
+      };
+
+      const { data, error } = await supabase
+        .from("presentations")
+        .insert(insertPayload)
+        .select("*")
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message || "Failed to save presentation to Supabase.");
+      }
+
+      const persisted: Presentation = {
+        id: data.id,
+        course_id: data.course_id,
+        module_id: data.module_id,
+        sub_module_id: data.sub_module_id,
+        title: data.title,
+        description: data.description || "",
+        original_file_path: data.original_file_path,
+        ppt_url: data.ppt_url,
+        total_slides: data.total_slides || 1,
+        uploaded_by: data.uploaded_by,
+        created_at: data.created_at || new Date().toISOString(),
+        release_status: data.release_status || releaseStatus,
+        is_published: data.is_published ?? isPublished,
+        scheduled_release_at: data.scheduled_release_at || undefined,
+        released_at: data.released_at || undefined,
+        published_at: data.published_at || undefined,
+        updated_at: data.updated_at || undefined,
+      };
+
+      this.presentations.unshift(persisted);
+      this.saveToStorage("presentations", this.presentations);
+      this.notifySubscribers();
+      return persisted;
+    }
+
+    const fallback: Presentation = {
+      id: `pres-${Date.now()}`,
+      course_id: courseId,
+      module_id: moduleId,
+      sub_module_id: presData.sub_module_id,
+      title: presData.title || "Untitled Presentation",
+      description: presData.description || "",
+      original_file_path: presData.original_file_path || "",
+      ppt_url: presData.ppt_url || "",
+      total_slides: Number(presData.total_slides) || 1,
+      release_status: releaseStatus,
+      is_published: isPublished,
+      created_at: new Date().toISOString(),
+    };
+    this.presentations.unshift(fallback);
     this.saveToStorage("presentations", this.presentations);
-
-    this.addAuditLogEntry({
-      action: "publish",
-
-      resource_id: newPres.id,
-
-      resource_title: newPres.title,
-
-      course_id: newPres.course_id,
-
-      performed_by: this.currentUser?.full_name || "Administrator",
-
-      details: `Uploaded PPT presentation "${newPres.title}" with ${newPres.total_slides} slides`,
-    });
-
     this.notifySubscribers();
-
-    return newPres;
+    return fallback;
   }
 
   public async updatePresentation(
     id: string,
     updates: Partial<Presentation>,
   ): Promise<Presentation | undefined> {
-    let updated: Presentation | undefined;
+    if (!this.isValidUuid(id)) {
+      throw new Error("Invalid presentation ID.");
+    }
 
+    if (isLiveSupabaseConfigured) {
+      const dbUpdates: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.title !== undefined) dbUpdates.title = updates.title.trim();
+      if (updates.description !== undefined) dbUpdates.description = updates.description.trim();
+      if (updates.ppt_url !== undefined) dbUpdates.ppt_url = updates.ppt_url.trim();
+      if (updates.original_file_path !== undefined) dbUpdates.original_file_path = updates.original_file_path;
+      if (updates.total_slides !== undefined) dbUpdates.total_slides = Number(updates.total_slides) || 1;
+      if (updates.sub_module_id !== undefined) {
+        dbUpdates.sub_module_id = updates.sub_module_id && this.isValidUuid(updates.sub_module_id) ? updates.sub_module_id : null;
+      }
+      if (updates.release_status !== undefined) dbUpdates.release_status = updates.release_status;
+      if (updates.is_published !== undefined) dbUpdates.is_published = updates.is_published;
+      if (updates.scheduled_release_at !== undefined) dbUpdates.scheduled_release_at = updates.scheduled_release_at || null;
+      if (updates.released_at !== undefined) dbUpdates.released_at = updates.released_at || null;
+      if (updates.published_at !== undefined) dbUpdates.published_at = updates.published_at || null;
+
+      const { data, error } = await supabase
+        .from("presentations")
+        .update(dbUpdates)
+        .eq("id", id)
+        .select("*")
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message || "Failed to update presentation in Supabase.");
+      }
+
+      await this.syncPresentationsFromSupabase();
+      return this.getPresentationById(id);
+    }
+
+    let updated: Presentation | undefined;
     this.presentations = this.presentations.map((p) => {
       if (p.id === id) {
         updated = { ...p, ...updates };
-
         return updated;
       }
-
       return p;
     });
-
     this.saveToStorage("presentations", this.presentations);
-
-    if (isLiveSupabaseConfigured && updated) {
-      try {
-        const targetId = ensureUuid(id);
-
-        await supabase
-          .from("presentations")
-          .update({
-            title: updated.title,
-
-            description: updated.description,
-
-            sub_module_id: updated.sub_module_id
-              ? ensureUuid(updated.sub_module_id)
-              : null,
-
-            ppt_url: updated.ppt_url,
-
-            total_slides: updated.total_slides,
-          })
-          .eq("id", targetId);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] updatePresentation error:", e);
-      }
-    }
-
     this.notifySubscribers();
-
     return updated;
   }
 
   public async deletePresentation(id: string): Promise<boolean> {
     const pres = this.presentations.find((p) => p.id === id);
-
     if (!pres) return false;
 
-    this.presentations = this.presentations.filter((p) => p.id !== id);
-
-    this.slideAllocations = this.slideAllocations.filter(
-      (a) => a.presentation_id !== id,
-    );
-
-    this.saveToStorage("presentations", this.presentations);
-
-    this.saveToStorage("slideAllocations", this.slideAllocations);
-
     if (isLiveSupabaseConfigured) {
-      try {
-        const targetId = ensureUuid(id);
-
-        await supabase.from("presentations").delete().eq("id", targetId);
-
-        await supabase
-          .from("presentation_slide_allocations")
-          .delete()
-          .eq("presentation_id", targetId);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] deletePresentation error:", e);
+      if (!this.isValidUuid(id)) {
+        throw new Error("Invalid presentation ID.");
       }
+
+      if (pres.original_file_path) {
+        await storageService.deleteStorageObject("course-materials", pres.original_file_path);
+      }
+
+      const { error } = await supabase.from("presentations").delete().eq("id", id);
+      if (error) {
+        throw new Error(error.message || "Failed to delete presentation from Supabase.");
+      }
+
+      await supabase.from("presentation_slide_allocations").delete().eq("presentation_id", id);
+      await this.syncPresentationsFromSupabase();
+      return true;
     }
 
-    this.addAuditLogEntry({
-      action: "delete_resource",
-
-      resource_id: id,
-
-      resource_title: pres.title,
-
-      course_id: pres.course_id,
-
-      performed_by: this.currentUser?.full_name || "Administrator",
-
-      details: `Deleted presentation "${pres.title}" and its slide allocations`,
-    });
-
+    this.presentations = this.presentations.filter((p) => p.id !== id);
+    this.slideAllocations = this.slideAllocations.filter((a) => a.presentation_id !== id);
+    this.saveToStorage("presentations", this.presentations);
     this.notifySubscribers();
+    return true;
+  }
 
+  // --- Notes & Learning Resources (public.learning_resources) ---
+
+  public getLearningResources(courseId?: string, moduleId?: string): DbLearningResource[] {
+    const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
+    const nowMs = Date.now();
+    let list = this.learningResources;
+
+    if (courseId) {
+      list = list.filter((r) => r.course_id === courseId);
+    }
+    if (moduleId) {
+      list = list.filter((r) => {
+        if (r.module_id && r.module_id === moduleId) return true;
+        const topic = this.topics.find((t) => t.id === r.topic_id);
+        return Boolean(topic && topic.module_id === moduleId);
+      });
+    }
+
+    if (!isStaff) {
+      list = list.filter((r) => {
+        if (r.release_status === "held" || r.release_status === "hold" || r.release_status === "on_hold") return false;
+        if (r.release_status === "scheduled" || r.release_status === "pending") {
+          return Boolean(r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs);
+        }
+        return true;
+      });
+    }
+
+    return list;
+  }
+
+  public getAllAdminLearningResources(courseId?: string, moduleId?: string): DbLearningResource[] {
+    let list = this.learningResources;
+    if (courseId) list = list.filter((r) => r.course_id === courseId);
+    if (moduleId) {
+      list = list.filter((r) => {
+        if (r.module_id && r.module_id === moduleId) return true;
+        const topic = this.topics.find((t) => t.id === r.topic_id);
+        return Boolean(topic && topic.module_id === moduleId);
+      });
+    }
+    return list;
+  }
+
+  public async addLearningResource(data: Partial<DbLearningResource>): Promise<DbLearningResource> {
+    if (!data.topic_id || !this.isValidUuid(data.topic_id)) {
+      throw new Error("A valid Topic UUID is required. Please select an existing topic or create a new topic for this module.");
+    }
+    if (!data.course_id || !this.isValidUuid(data.course_id)) {
+      throw new Error("Valid course UUID is required for notes.");
+    }
+    if (!data.title?.trim()) {
+      throw new Error("Notes Title is required.");
+    }
+    if (!data.url?.trim()) {
+      throw new Error("Notes Document URL or uploaded file is required.");
+    }
+
+    const isPublished = data.release_status !== "held" && data.release_status !== "on_hold" && data.release_status !== "scheduled";
+    const releaseStatus = data.release_status || (isPublished ? "released" : "scheduled");
+    const scheduledReleaseAt = data.scheduled_release_at || null;
+
+    if (isLiveSupabaseConfigured) {
+      const insertPayload: Record<string, any> = {
+        topic_id: data.topic_id,
+        course_id: data.course_id,
+        module_id: data.module_id && this.isValidUuid(data.module_id) ? data.module_id : null,
+        title: data.title.trim(),
+        resource_type: data.resource_type || "notes",
+        url: data.url.trim(),
+        is_external: data.is_external ?? false,
+        file_size_bytes: data.file_size_bytes || null,
+        release_status: releaseStatus,
+        scheduled_release_at: scheduledReleaseAt,
+        released_at: isPublished ? new Date().toISOString() : null,
+        published_at: isPublished ? new Date().toISOString() : null,
+      };
+
+      const { data: resRow, error } = await supabase
+        .from("learning_resources")
+        .insert(insertPayload)
+        .select("*")
+        .single();
+
+      if (error || !resRow) {
+        throw new Error(error?.message || "Failed to save learning resource to Supabase.");
+      }
+
+      const persisted: DbLearningResource = {
+        id: resRow.id,
+        topic_id: resRow.topic_id,
+        course_id: resRow.course_id,
+        module_id: resRow.module_id || undefined,
+        title: resRow.title,
+        resource_type: resRow.resource_type,
+        url: resRow.url,
+        is_external: resRow.is_external,
+        file_size_bytes: resRow.file_size_bytes,
+        published_at: resRow.published_at,
+        release_status: resRow.release_status,
+        scheduled_release_at: resRow.scheduled_release_at || undefined,
+        released_at: resRow.released_at || undefined,
+        created_at: resRow.created_at || new Date().toISOString(),
+        updated_at: resRow.updated_at || resRow.created_at,
+      };
+
+      this.learningResources.unshift(persisted);
+      this.saveToStorage("learning_resources", this.learningResources);
+      this.notifySubscribers();
+      return persisted;
+    }
+
+    const fallback: DbLearningResource = {
+      id: `lr-${Date.now()}`,
+      topic_id: data.topic_id,
+      course_id: data.course_id,
+      module_id: data.module_id,
+      title: data.title.trim(),
+      resource_type: data.resource_type || "notes",
+      url: data.url.trim(),
+      is_external: data.is_external ?? false,
+      release_status: releaseStatus,
+      created_at: new Date().toISOString(),
+    };
+    this.learningResources.unshift(fallback);
+    this.saveToStorage("learning_resources", this.learningResources);
+    this.notifySubscribers();
+    return fallback;
+  }
+
+  public async updateLearningResource(id: string, updates: Partial<DbLearningResource>): Promise<DbLearningResource> {
+    if (!this.isValidUuid(id)) {
+      throw new Error("Invalid learning resource ID.");
+    }
+
+    if (isLiveSupabaseConfigured) {
+      const dbUpdates: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.title !== undefined) dbUpdates.title = updates.title.trim();
+      if (updates.resource_type !== undefined) dbUpdates.resource_type = updates.resource_type;
+      if (updates.url !== undefined) dbUpdates.url = updates.url.trim();
+      if (updates.is_external !== undefined) dbUpdates.is_external = updates.is_external;
+      if (updates.file_size_bytes !== undefined) dbUpdates.file_size_bytes = updates.file_size_bytes;
+      if (updates.topic_id && this.isValidUuid(updates.topic_id)) dbUpdates.topic_id = updates.topic_id;
+      if (updates.release_status !== undefined) dbUpdates.release_status = updates.release_status;
+      if (updates.scheduled_release_at !== undefined) dbUpdates.scheduled_release_at = updates.scheduled_release_at || null;
+      if (updates.released_at !== undefined) dbUpdates.released_at = updates.released_at || null;
+      if (updates.published_at !== undefined) dbUpdates.published_at = updates.published_at || null;
+
+      const { data, error } = await supabase
+        .from("learning_resources")
+        .update(dbUpdates)
+        .eq("id", id)
+        .select("*")
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message || "Failed to update learning resource in Supabase.");
+      }
+
+      await this.syncLearningResourcesFromSupabase();
+      return data;
+    }
+
+    let updated: DbLearningResource | undefined;
+    this.learningResources = this.learningResources.map((r) => {
+      if (r.id === id) {
+        updated = { ...r, ...updates };
+        return updated;
+      }
+      return r;
+    });
+    this.saveToStorage("learning_resources", this.learningResources);
+    this.notifySubscribers();
+    return updated!;
+  }
+
+  public async deleteLearningResource(id: string): Promise<boolean> {
+    const res = this.learningResources.find((r) => r.id === id);
+    if (!res) return false;
+
+    if (isLiveSupabaseConfigured) {
+      if (!this.isValidUuid(id)) {
+        throw new Error("Invalid learning resource ID.");
+      }
+
+      if (res.url && res.url.includes("course-materials")) {
+        const parts = res.url.split("course-materials/");
+        if (parts[1]) {
+          const filePath = parts[1].split("?")[0];
+          await storageService.deleteStorageObject("course-materials", filePath);
+        }
+      }
+
+      const { error } = await supabase.from("learning_resources").delete().eq("id", id);
+      if (error) {
+        throw new Error(error.message || "Failed to delete learning resource from Supabase.");
+      }
+
+      await this.syncLearningResourcesFromSupabase();
+      return true;
+    }
+
+    this.learningResources = this.learningResources.filter((r) => r.id !== id);
+    this.saveToStorage("learning_resources", this.learningResources);
+    this.notifySubscribers();
     return true;
   }
 
@@ -6037,7 +6221,7 @@ class DataService {
       list = list.filter((a) => a.sub_module_id === subModuleId);
     }
 
-    return [...list].sort((a, b) => a.start_slide - b.start_slide);
+    return [...list].sort((a, b) => (a.start_slide || 0) - (b.start_slide || 0));
   }
 
   public async addSlideAllocation(
@@ -6995,42 +7179,46 @@ class DataService {
         courseId: courseId || null,
         moduleId: moduleId || null,
         jobId: jobId || null,
-        requireTopicForFlashcard: true,
+        requireTopicForFlashcard: false,
       });
 
-      // Prevent duplicate flashcards for the same topic on double-click / retry
-      if (refs.topicId) {
-        const { data: existingCards, error: dupErr } = await supabase
-          .from("flashcards")
-          .select("*, topics(id, title, course_id, module_id, sub_module_id)")
-          .eq("topic_id", refs.topicId);
+      const effectiveCourseId = (courseId && this.isValidUuid(courseId)) ? courseId : (refs.courseId || null);
+      const effectiveModuleId = (moduleId && this.isValidUuid(moduleId)) ? moduleId : (refs.moduleId || null);
+      const effectiveTopicId = (refs.topicId && this.isValidUuid(refs.topicId)) ? refs.topicId : null;
 
-        if (dupErr) {
-          throw new Error(dupErr.message || "Unable to verify existing flashcards.");
-        }
+      // Prevent duplicate flashcards for the same topic/module on double-click / retry
+      let dupQuery = supabase.from("flashcards").select("*");
+      if (effectiveTopicId) {
+        dupQuery = dupQuery.eq("topic_id", effectiveTopicId);
+      } else if (effectiveModuleId) {
+        dupQuery = dupQuery.eq("module_id", effectiveModuleId);
+      } else if (effectiveCourseId) {
+        dupQuery = dupQuery.eq("course_id", effectiveCourseId);
+      }
 
-        const existingMatch = Array.isArray(existingCards)
-          ? existingCards.find(
-              (fc: any) =>
-                String(fc.question || "").trim().toLowerCase() ===
-                question.toLowerCase(),
-            )
-          : undefined;
+      const { data: existingCards, error: dupErr } = await dupQuery;
+
+      if (!dupErr && Array.isArray(existingCards)) {
+        const existingMatch = existingCards.find(
+          (fc: any) =>
+            String(fc.question || "").trim().toLowerCase() ===
+            question.toLowerCase(),
+        );
 
         if (existingMatch) {
           const mapped: Flashcard = {
             id: existingMatch.id,
-            topic_id: existingMatch.topic_id,
+            topic_id: existingMatch.topic_id || null,
             job_id: existingMatch.job_id || null,
-            topic_title: existingMatch.topics?.title || refs.topicTitle,
-            module_id: existingMatch.topics?.module_id || refs.moduleId || undefined,
-            course_id: existingMatch.topics?.course_id || refs.courseId || undefined,
+            topic_title: existingMatch.title || refs.topicTitle,
+            module_id: existingMatch.module_id || effectiveModuleId || undefined,
+            course_id: existingMatch.course_id || effectiveCourseId || undefined,
             question: existingMatch.question,
             answer: existingMatch.answer,
             difficulty: existingMatch.difficulty || "medium",
             source_ref: existingMatch.source_ref || "",
             is_published: existingMatch.is_published ?? true,
-            release_status: existingMatch.is_published === false ? "held" : "released",
+            release_status: existingMatch.release_status || (existingMatch.is_published === false ? "held" : "released"),
             created_at: existingMatch.created_at || new Date().toISOString(),
           };
           if (!this.flashcards.some((f) => f.id === mapped.id)) {
@@ -7042,7 +7230,10 @@ class DataService {
       }
 
       const insertPayload: Record<string, any> = {
-        topic_id: refs.topicId,
+        course_id: effectiveCourseId,
+        module_id: effectiveModuleId,
+        topic_id: effectiveTopicId,
+        title: question.slice(0, 80),
         question,
         answer,
         difficulty,
@@ -7057,7 +7248,7 @@ class DataService {
       const { data, error } = await supabase
         .from("flashcards")
         .insert(insertPayload)
-        .select("*, topics(id, title, course_id, module_id, sub_module_id)")
+        .select("*")
         .single();
 
       if (error || !data) {
@@ -7066,11 +7257,11 @@ class DataService {
 
       const persisted: Flashcard = {
         id: data.id,
-        topic_id: data.topic_id,
+        topic_id: data.topic_id || null,
         job_id: data.job_id || null,
-        topic_title: data.topics?.title || refs.topicTitle,
-        module_id: data.topics?.module_id || refs.moduleId || undefined,
-        course_id: data.topics?.course_id || refs.courseId || undefined,
+        topic_title: data.title || refs.topicTitle,
+        module_id: data.module_id || effectiveModuleId || undefined,
+        course_id: data.course_id || effectiveCourseId || undefined,
         question: data.question,
         answer: data.answer,
         difficulty: data.difficulty || "medium",
@@ -7114,16 +7305,40 @@ class DataService {
       this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id),
     );
     const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
+    const nowMs = Date.now();
     return this.flashcards.filter((f) => {
       if (!isStaff) {
         if (f.is_published === false) return false;
-        if (f.release_status === "scheduled" || f.release_status === "held" || f.release_status === "hold") {
-          return false;
+        if (f.release_status === "held" || f.release_status === "hold" || f.release_status === "on_hold") return false;
+        if (f.release_status === "scheduled" || f.release_status === "pending") {
+          const isPast = f.scheduled_release_at && new Date(f.scheduled_release_at).getTime() <= nowMs;
+          if (!isPast) return false;
         }
       }
-      if (f.module_id) return f.module_id === moduleId;
-      if (f.topic_id) return topicIds.has(f.topic_id) || f.topic_id === moduleId;
-      return Boolean(courseId && f.course_id === courseId);
+      if (f.module_id && f.module_id === moduleId) return true;
+      if (f.topic_id && (topicIds.has(f.topic_id) || f.topic_id === moduleId)) return true;
+      return Boolean(courseId && f.course_id === courseId && !f.module_id);
+    });
+  }
+
+  public getInterviewQuestionsForModule(moduleId: string, courseId?: string): InterviewQuestion[] {
+    const topicIds = new Set(
+      this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id),
+    );
+    const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
+    const nowMs = Date.now();
+    return this.interviews.filter((iq) => {
+      if (!isStaff) {
+        if (iq.is_published === false) return false;
+        if (iq.release_status === "held" || iq.release_status === "hold" || iq.release_status === "on_hold") return false;
+        if (iq.release_status === "scheduled" || iq.release_status === "pending") {
+          const isPast = iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() <= nowMs;
+          if (!isPast) return false;
+        }
+      }
+      if (iq.module_id && iq.module_id === moduleId) return true;
+      if (iq.topic_id && (topicIds.has(iq.topic_id) || iq.topic_id === moduleId)) return true;
+      return Boolean(courseId && iq.course_id === courseId && !iq.module_id);
     });
   }
 
@@ -7161,15 +7376,22 @@ class DataService {
         throw new Error("Invalid flashcard ID.");
       }
 
-      const dbPayload: Record<string, any> = {};
+      const dbPayload: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
       if (updates.question !== undefined) dbPayload.question = updates.question.trim();
       if (updates.answer !== undefined) dbPayload.answer = updates.answer.trim();
       if (updates.difficulty !== undefined) dbPayload.difficulty = updates.difficulty;
       if (updates.source_ref !== undefined) dbPayload.source_ref = updates.source_ref;
+      if (updates.title !== undefined) dbPayload.title = updates.title;
+      if (updates.description !== undefined) dbPayload.description = updates.description;
+      if (updates.course_id !== undefined) dbPayload.course_id = updates.course_id;
+      if (updates.module_id !== undefined) dbPayload.module_id = updates.module_id;
       if (updates.is_published !== undefined) dbPayload.is_published = updates.is_published;
       if (updates.release_status !== undefined) dbPayload.release_status = updates.release_status;
       if (updates.scheduled_release_at !== undefined) dbPayload.scheduled_release_at = updates.scheduled_release_at || null;
       if (updates.released_at !== undefined) dbPayload.released_at = updates.released_at || null;
+      if (updates.published_at !== undefined) dbPayload.published_at = updates.published_at || null;
       if (updates.topic_id !== undefined) {
         if (updates.topic_id) {
           const refs = await this.resolveAndValidateStudyAidRefs({
@@ -7205,7 +7427,7 @@ class DataService {
   }
 
   public async addInterviewQuestion(
-    topicId: string,
+    topicId: string | null | undefined,
     question: string,
     modelAnswer: string,
     roleCategory = "Full Stack Engineer",
@@ -7238,60 +7460,63 @@ class DataService {
         courseId: courseId || null,
         moduleId: moduleId || null,
         jobId: options?.job_id || null,
+        requireTopicForFlashcard: false,
       });
 
-      // Prevent duplicate interview questions for the same topic or course on retry/double-click
-      let dupQuery = supabase
-        .from("interview_questions")
-        .select("*, topics(id, title, course_id, module_id, sub_module_id)");
-      if (refs.topicId) {
-        dupQuery = dupQuery.eq("topic_id", refs.topicId);
-      } else if (refs.courseId) {
-        dupQuery = dupQuery.eq("course_id", refs.courseId);
+      const effectiveCourseId = (courseId && this.isValidUuid(courseId)) ? courseId : (refs.courseId || null);
+      const effectiveModuleId = (moduleId && this.isValidUuid(moduleId)) ? moduleId : (refs.moduleId || null);
+      const effectiveTopicId = (refs.topicId && this.isValidUuid(refs.topicId)) ? refs.topicId : null;
+
+      // Prevent duplicate interview questions for the same topic or module on retry/double-click
+      let dupQuery = supabase.from("interview_questions").select("*");
+      if (effectiveTopicId) {
+        dupQuery = dupQuery.eq("topic_id", effectiveTopicId);
+      } else if (effectiveModuleId) {
+        dupQuery = dupQuery.eq("module_id", effectiveModuleId);
+      } else if (effectiveCourseId) {
+        dupQuery = dupQuery.eq("course_id", effectiveCourseId);
       }
 
       const { data: existingRows, error: dupErr } = await dupQuery;
-      if (dupErr) {
-        throw new Error(dupErr.message || "Unable to verify existing interview questions.");
-      }
+      if (!dupErr && Array.isArray(existingRows)) {
+        const duplicate = existingRows.find(
+          (row: any) =>
+            String(row.question || "").trim().toLowerCase() ===
+            cleanQuestion.toLowerCase(),
+        );
 
-      const duplicate = Array.isArray(existingRows)
-        ? existingRows.find(
-            (row: any) =>
-              String(row.question || "").trim().toLowerCase() ===
-              cleanQuestion.toLowerCase(),
-          )
-        : undefined;
-
-      if (duplicate) {
-        const mapped: InterviewQuestion = {
-          id: duplicate.id,
-          topic_id: duplicate.topic_id || null,
-          job_id: duplicate.job_id || null,
-          course_id: duplicate.course_id || duplicate.topics?.course_id || refs.courseId || null,
-          module_id: duplicate.topics?.module_id || refs.moduleId || undefined,
-          topic_title: duplicate.topics?.title || refs.topicTitle,
-          role_category: duplicate.role_category || roleCategory,
-          question: duplicate.question,
-          model_answer: duplicate.model_answer,
-          key_talking_points: Array.isArray(duplicate.key_talking_points)
-            ? duplicate.key_talking_points
-            : [],
-          source_ref: duplicate.source_ref || "",
-          is_published: duplicate.is_published ?? true,
-          release_status: duplicate.is_published === false ? "held" : "released",
-          created_at: duplicate.created_at || new Date().toISOString(),
-        };
-        if (!this.interviews.some((iq) => iq.id === mapped.id)) {
-          this.interviews.unshift(mapped);
-          this.notifySubscribers();
+        if (duplicate) {
+          const mapped: InterviewQuestion = {
+            id: duplicate.id,
+            topic_id: duplicate.topic_id || null,
+            job_id: duplicate.job_id || null,
+            course_id: duplicate.course_id || effectiveCourseId || null,
+            module_id: duplicate.module_id || effectiveModuleId || undefined,
+            topic_title: duplicate.title || refs.topicTitle,
+            role_category: duplicate.role_category || roleCategory,
+            question: duplicate.question,
+            model_answer: duplicate.model_answer,
+            key_talking_points: Array.isArray(duplicate.key_talking_points)
+              ? duplicate.key_talking_points
+              : [],
+            source_ref: duplicate.source_ref || "",
+            is_published: duplicate.is_published ?? true,
+            release_status: duplicate.release_status || (duplicate.is_published === false ? "held" : "released"),
+            created_at: duplicate.created_at || new Date().toISOString(),
+          };
+          if (!this.interviews.some((iq) => iq.id === mapped.id)) {
+            this.interviews.unshift(mapped);
+            this.notifySubscribers();
+          }
+          return mapped;
         }
-        return mapped;
       }
 
       const insertPayload: Record<string, any> = {
-        topic_id: refs.topicId,
-        course_id: refs.courseId,
+        course_id: effectiveCourseId,
+        module_id: effectiveModuleId,
+        topic_id: effectiveTopicId,
+        title: cleanQuestion.slice(0, 80),
         role_category: roleCategory || "Full Stack Engineer",
         question: cleanQuestion,
         model_answer: cleanAnswer,
@@ -7307,7 +7532,7 @@ class DataService {
       const { data, error } = await supabase
         .from("interview_questions")
         .insert(insertPayload)
-        .select("*, topics(id, title, course_id, module_id, sub_module_id)")
+        .select("*")
         .single();
 
       if (error || !data) {
@@ -7318,9 +7543,9 @@ class DataService {
         id: data.id,
         topic_id: data.topic_id || null,
         job_id: data.job_id || null,
-        course_id: data.course_id || data.topics?.course_id || refs.courseId || null,
-        module_id: data.topics?.module_id || refs.moduleId || undefined,
-        topic_title: data.topics?.title || refs.topicTitle,
+        course_id: data.course_id || effectiveCourseId || null,
+        module_id: data.module_id || effectiveModuleId || undefined,
+        topic_title: data.title || refs.topicTitle,
         role_category: data.role_category || roleCategory,
         question: data.question,
         model_answer: data.model_answer,
@@ -7341,8 +7566,6 @@ class DataService {
       ];
       this.notifySubscribers();
       this.scheduleNextReleaseCheck();
-      return persisted;
-      this.notifySubscribers();
       return persisted;
     }
 
@@ -7397,13 +7620,24 @@ class DataService {
         throw new Error("Invalid interview question ID.");
       }
 
-      const dbPayload: Record<string, any> = {};
+      const dbPayload: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
       if (updates.question !== undefined) dbPayload.question = updates.question.trim();
       if (updates.model_answer !== undefined || updates.answer !== undefined) {
         dbPayload.model_answer = (updates.model_answer ?? updates.answer ?? "").trim();
       }
+      if (updates.title !== undefined) dbPayload.title = updates.title;
+      if (updates.description !== undefined) dbPayload.description = updates.description;
+      if (updates.course_id !== undefined) dbPayload.course_id = updates.course_id;
+      if (updates.module_id !== undefined) dbPayload.module_id = updates.module_id;
+      if (updates.doc_url !== undefined) dbPayload.doc_url = updates.doc_url;
       if (updates.is_published !== undefined) dbPayload.is_published = updates.is_published;
       if (updates.role_category !== undefined) dbPayload.role_category = updates.role_category;
+      if (updates.release_status !== undefined) dbPayload.release_status = updates.release_status;
+      if (updates.scheduled_release_at !== undefined) dbPayload.scheduled_release_at = updates.scheduled_release_at || null;
+      if (updates.released_at !== undefined) dbPayload.released_at = updates.released_at || null;
+      if (updates.published_at !== undefined) dbPayload.published_at = updates.published_at || null;
       if (updates.key_talking_points !== undefined) {
         dbPayload.key_talking_points = updates.key_talking_points;
       }
@@ -8591,41 +8825,175 @@ class DataService {
   }
 
   public getResources(courseId?: string): any[] {
-    const filteredTopics = courseId
-      ? this.topics.filter((t) => t.course_id === courseId && t.is_published)
-      : this.topics.filter((t) => t.is_published);
+    const isStaff = this.currentUser?.role === 'admin' || this.currentUser?.role === 'sub_admin';
+    const nowMs = Date.now();
 
-    return filteredTopics.map((t) => {
+    let list = this.topics;
+    if (courseId) {
+      list = list.filter((t) => t.course_id === courseId);
+    }
+    if (!isStaff) {
+      list = list.filter((t) => {
+        if (t.release_status === 'scheduled' || t.release_status === 'pending') {
+          return Boolean(t.scheduled_release_at && new Date(t.scheduled_release_at).getTime() <= nowMs);
+        }
+        return (
+          t.release_status === 'released' ||
+          t.release_status === 'published' ||
+          t.release_status === 'active' ||
+          t.release_status === 'held' ||
+          t.release_status === 'hold' ||
+          (!t.release_status && t.is_published)
+        );
+      });
+    }
+
+    const topicResources = list.map((t) => {
       const course = this.getCourseById(t.course_id);
+      const isHeld = t.release_status === 'held' || t.release_status === 'hold';
 
       return {
-        id: `res-${t.id}`,
-
+        id: t.id,
         topicId: t.id,
-
         courseId: t.course_id,
-
         courseName: course?.title || "SkillNova Course",
-
         topicTitle: t.title,
-
         description:
           t.description ||
           "Lecture materials, core concept notes, and class recordings.",
-
-        publishedAt: t.class_date || "Today",
-
-        recordingUrl: t.recording_link,
-
-        driveNotesUrl: t.drive_notes_link,
-
-        pdfUrl: t.pdf_url,
-
-        hasRecording: Boolean(t.recording_link),
-
-        hasNotes: Boolean(t.drive_notes_link || t.pdf_url),
+        publishedAt: t.published_at ? new Date(t.published_at).toLocaleDateString() : (t.class_date || "Today"),
+        scheduledAt: t.scheduled_release_at,
+        releaseStatus: t.release_status || (t.is_published ? 'published' : 'scheduled'),
+        recordingUrl: isHeld ? undefined : (t.recording_link || t.recording_url),
+        driveNotesUrl: isHeld ? undefined : (t.drive_notes_link || t.doc_url || t.pdf_url),
+        pptUrl: isHeld ? undefined : (t.ppt_url || t.ppt_file_url),
+        pdfUrl: isHeld ? undefined : t.pdf_url,
+        resourceType: t.resource_type || (t.ppt_url ? 'ppt' : t.recording_link ? 'recording' : 'notes'),
+        hasRecording: Boolean(t.recording_link || t.recording_url),
+        hasNotes: Boolean(t.drive_notes_link || t.doc_url || t.pdf_url),
+        hasPpt: Boolean(t.ppt_url || t.ppt_file_url),
+        isHeld,
       };
     });
+
+    const flashcardResources = this.flashcards.filter((f) => {
+      if (courseId && f.course_id !== courseId) return false;
+      if (!isStaff) {
+        if (f.is_published === false) return false;
+        if (f.release_status === 'scheduled' || f.release_status === 'pending') {
+          return Boolean(f.scheduled_release_at && new Date(f.scheduled_release_at).getTime() <= nowMs);
+        }
+      }
+      return true;
+    }).map((f) => {
+      const course = f.course_id ? this.getCourseById(f.course_id) : undefined;
+      const isHeld = f.release_status === 'held' || f.release_status === 'hold';
+      return {
+        id: f.id,
+        topicId: f.topic_id || f.id,
+        courseId: f.course_id || '',
+        courseName: course?.title || "SkillNova Course",
+        topicTitle: f.question ? `Flashcard: ${f.question.slice(0, 60)}` : "Interactive Flashcard Deck",
+        description: isHeld ? "Resource is currently on hold." : `Q: ${f.question} • Answer: ${f.answer}`,
+        publishedAt: f.created_at ? new Date(f.created_at).toLocaleDateString() : "Today",
+        scheduledAt: f.scheduled_release_at,
+        releaseStatus: f.release_status || (f.is_published ? 'published' : 'scheduled'),
+        resourceType: 'flashcards',
+        isHeld,
+      };
+    });
+
+    const interviewResources = this.interviews.filter((iq) => {
+      if (courseId && iq.course_id !== courseId) return false;
+      if (!isStaff) {
+        if (iq.is_published === false) return false;
+        if (iq.release_status === 'scheduled' || iq.release_status === 'pending') {
+          return Boolean(iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() <= nowMs);
+        }
+      }
+      return true;
+    }).map((iq) => {
+      const course = iq.course_id ? this.getCourseById(iq.course_id) : undefined;
+      const isHeld = iq.release_status === 'held' || iq.release_status === 'hold';
+      return {
+        id: iq.id,
+        topicId: iq.topic_id || iq.id,
+        courseId: iq.course_id || '',
+        courseName: course?.title || "SkillNova Course",
+        topicTitle: iq.question ? `Interview: ${iq.question.slice(0, 60)}` : "Technical Interview Question",
+        description: isHeld ? "Resource is currently on hold." : (iq.model_answer || "Technical interview question and answer drill."),
+        publishedAt: iq.created_at ? new Date(iq.created_at).toLocaleDateString() : "Today",
+        scheduledAt: iq.scheduled_release_at,
+        releaseStatus: iq.release_status || (iq.is_published ? 'published' : 'scheduled'),
+        resourceType: 'interview',
+        isHeld,
+      };
+    });
+
+    const presentationResources = this.presentations.filter((p) => {
+      if (courseId && p.course_id !== courseId) return false;
+      if (!isStaff) {
+        if (p.is_published === false) return false;
+        if (p.release_status === 'scheduled' || p.release_status === 'pending') {
+          return Boolean(p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() <= nowMs);
+        }
+      }
+      return true;
+    }).map((p) => {
+      const course = p.course_id ? this.getCourseById(p.course_id) : undefined;
+      const isHeld = p.release_status === 'held' || p.release_status === 'hold' || p.release_status === 'on_hold';
+      return {
+        id: p.id,
+        topicId: p.module_id || p.id,
+        courseId: p.course_id || '',
+        courseName: course?.title || "SkillNova Course",
+        topicTitle: p.title || "Presentation Slides",
+        description: isHeld ? "Resource is currently on hold." : (p.description || "Course presentation slides and visual walkthrough."),
+        publishedAt: p.published_at ? new Date(p.published_at).toLocaleDateString() : (p.created_at ? new Date(p.created_at).toLocaleDateString() : "Today"),
+        scheduledAt: p.scheduled_release_at,
+        releaseStatus: p.release_status || (p.is_published ? 'published' : 'scheduled'),
+        pptUrl: isHeld ? undefined : p.ppt_url,
+        hasPpt: Boolean(p.ppt_url),
+        hasNotes: false,
+        hasRecording: false,
+        resourceType: 'ppt',
+        isHeld,
+      };
+    });
+
+    const noteResources = this.learningResources.filter((r) => {
+      if (courseId && r.course_id !== courseId) return false;
+      if (!isStaff) {
+        if (r.release_status === 'held' || r.release_status === 'hold' || r.release_status === 'on_hold') return false;
+        if (r.release_status === 'scheduled' || r.release_status === 'pending') {
+          return Boolean(r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs);
+        }
+      }
+      return true;
+    }).map((r) => {
+      const course = r.course_id ? this.getCourseById(r.course_id) : undefined;
+      const isHeld = r.release_status === 'held' || r.release_status === 'hold' || r.release_status === 'on_hold';
+      return {
+        id: r.id,
+        topicId: r.topic_id || r.id,
+        courseId: r.course_id || '',
+        courseName: course?.title || "SkillNova Course",
+        topicTitle: r.title || "Learning Document",
+        description: isHeld ? "Resource is currently on hold." : "Comprehensive notes, guides, and curriculum documents.",
+        publishedAt: r.published_at ? new Date(r.published_at).toLocaleDateString() : (r.created_at ? new Date(r.created_at).toLocaleDateString() : "Today"),
+        scheduledAt: r.scheduled_release_at,
+        releaseStatus: r.release_status || "published",
+        driveNotesUrl: isHeld ? undefined : r.url,
+        pdfUrl: isHeld ? undefined : (r.resource_type === 'pdf' ? r.url : undefined),
+        hasNotes: true,
+        hasRecording: false,
+        hasPpt: false,
+        resourceType: r.resource_type || 'notes',
+        isHeld,
+      };
+    });
+
+    return [...topicResources, ...presentationResources, ...noteResources, ...flashcardResources, ...interviewResources];
   }
 
   public getQuizQuestions(courseId?: string, topicId?: string): QuizQuestion[] {

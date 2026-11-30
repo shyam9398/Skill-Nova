@@ -35,7 +35,6 @@ export const StudentLayout: React.FC = () => {
   const navItems = [
     { label: 'Dashboard', icon: LayoutDashboard, path: '/student/dashboard' },
     { label: 'My Enrolled Courses', icon: BookOpen, path: '/student/courses' },
-    { label: 'Learning Resources', icon: Layers, path: '/student/resources', badge: 'Live' },
     { label: 'Python Code Lab', icon: Code2, path: '/student/python-lab', badge: 'Python 3' },
     { label: 'Discussion Room', icon: MessageSquare, path: '/student/discussion', badge: 'Community' },
     { label: 'Quizzes', icon: HelpCircle, path: '/student/quizzes', badge: 'Drill' },

@@ -68,11 +68,6 @@ export const ResourcePublishingPage: React.FC = () => {
     { id: '1', question: '', answer: '', difficulty: 'medium' }
   ]);
 
-  // Structured Interview Q&A State (Requirement 6)
-  const [interviewMode, setInterviewMode] = useState<'qa' | 'doc'>('qa');
-  const [interviewQAList, setInterviewQAList] = useState<Array<{ id: string; question: string; answer: string; roleCategory: string }>>([
-    { id: '1', question: '', answer: '', roleCategory: 'Full Stack Engineer' }
-  ]);
   const [existingInterviews, setExistingInterviews] = useState<any[]>([]);
 
   // Edit Modals State
@@ -1007,85 +1002,6 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    // Special case for Structured Interview Q&A
-    if (selectedType === 'interview' && interviewMode === 'qa') {
-      if (isSubmitting) return;
-      const validQAs = interviewQAList.filter(q => q.question.trim() && q.answer.trim());
-      if (validQAs.length === 0) {
-        setFeedback({ type: 'error', message: 'At least one Interview Question with Question and Answer is required.' });
-        return;
-      }
-
-      setIsSubmitting(true);
-      try {
-        const iqTitle = topicTitle.trim()
-          ? (topicTitle.trim().startsWith('[Interview Q&A]') ? topicTitle.trim() : `[Interview Q&A] ${topicTitle.trim()}`)
-          : `[Interview Q&A] Drill (${validQAs.length} Questions)`;
-
-        const payload = {
-          type: 'interview_qa',
-          version: 1,
-          title: iqTitle,
-          questions: validQAs.map((q, idx) => ({
-            id: q.id || String(idx + 1),
-            question: q.question.trim(),
-            answer: q.answer.trim(),
-            roleCategory: q.roleCategory || 'Full Stack Engineer',
-          })),
-        };
-        const dataUri = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload))}`;
-
-        // Primary permanent persistence: public.learning_resources table
-        await dataService.addLearningResource({
-          topic_id: resolvedTopicId,
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          title: iqTitle,
-          resource_type: 'document',
-          url: dataUri,
-          is_external: false,
-          release_status: statusToSave,
-          scheduled_release_at: scheduledIso,
-        });
-
-        // Also add each question to interview_questions table
-        for (const item of validQAs) {
-          await dataService.addInterviewQuestion(
-            resolvedTopicId,
-            item.question.trim(),
-            item.answer.trim(),
-            item.roleCategory || 'Full Stack Engineer',
-            [],
-            {
-              course_id: selectedCourseId,
-              module_id: selectedModuleId,
-              is_published: isReleased,
-              release_status: statusToSave,
-              scheduled_release_at: scheduledIso,
-            }
-          );
-        }
-
-        await dataService.syncLearningResourcesFromSupabase();
-        await dataService.syncInterviewQuestionsFromSupabase(true);
-        setInterviewQAList([{ id: '1', question: '', answer: '', roleCategory: 'Full Stack Engineer' }]);
-        setTopicTitle('');
-        loadData();
-        setFeedback({
-          type: 'success',
-          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase in learning_resources! Status: ${
-            isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
-          }`,
-        });
-        setTimeout(() => setFeedback(null), 5000);
-      } catch (err: any) {
-        setFeedback({ type: 'error', message: err?.message || 'Failed to save interview questions.' });
-      } finally {
-        setIsSubmitting(false);
-      }
-      return;
-    }
-
     // Standard Topic / Document / Video / PPT Resource validation
     if (!topicTitle.trim()) {
       setFeedback({ type: 'error', message: 'Resource Title is required.' });
@@ -1167,30 +1083,6 @@ export const ResourcePublishingPage: React.FC = () => {
           scheduled_release_at: scheduledIso,
         });
 
-        // Also add to public.presentations table
-        const pres = await dataService.addPresentation({
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          sub_module_id: selectedSubModuleId || undefined,
-          title: topicTitle.trim(),
-          description: topicDesc.trim(),
-          ppt_url: finalPptUrl,
-          original_file_path: originalPath || undefined,
-          total_slides: parseInt(pptTotalSlides, 10) || 1,
-          release_status: statusToSave,
-          is_published: isReleased,
-          scheduled_release_at: scheduledIso,
-        });
-
-        if (selectedSubModuleId) {
-          await dataService.addSlideAllocation({
-            presentation_id: pres.id,
-            sub_module_id: selectedSubModuleId,
-            release_status: isHeld ? 'locked' : isReleased ? 'released' : 'scheduled',
-            scheduled_release_at: scheduledIso,
-          });
-        }
-
         setPptUrl('');
         setPptFile(null);
         setTopicTitle('');
@@ -1257,6 +1149,12 @@ export const ResourcePublishingPage: React.FC = () => {
         });
         setTimeout(() => setFeedback(null), 5000);
       } else if (selectedType === 'interview') {
+        if (!interviewDocUrl.trim()) {
+          setFeedback({ type: 'error', message: 'Please provide a valid Interview Question Document URL (Google Docs, Drive PDF, Cheat Sheet).' });
+          setIsSubmitting(false);
+          return;
+        }
+
         const iqDocTitle = topicTitle.trim().startsWith('[Interview Doc]') ? topicTitle.trim() : `[Interview Doc] ${topicTitle.trim()}`;
         const savedIq = await dataService.addLearningResource({
           topic_id: resolvedTopicId,
@@ -1269,12 +1167,6 @@ export const ResourcePublishingPage: React.FC = () => {
           release_status: statusToSave,
           scheduled_release_at: scheduledIso,
         });
-
-        const resolved = resolveResourceUrl(interviewDocUrl, 'interview');
-        payload.drive_notes_link = interviewDocUrl.trim();
-        payload.doc_url = resolved.embedUrl || interviewDocUrl.trim();
-        payload.pdf_url = interviewDocUrl.trim();
-        await dataService.addTopic(payload);
 
         setInterviewDocUrl('');
         setTopicTitle('');
@@ -1531,31 +1423,6 @@ export const ResourcePublishingPage: React.FC = () => {
           {/* CATEGORY 5: FLASHCARDS MULTI-CARD FORM (Requirement 5) */}
           {selectedType === 'flashcards' ? (
             <div className="space-y-4">
-              {/* Target Topic Selector (topics.id FK) */}
-              <div className="p-4 bg-[#15233A] rounded-2xl border border-white/10 space-y-1.5">
-                <label className="text-xs font-bold text-[#F0F5FF] uppercase tracking-wider font-mono block">
-                  3. Target Curriculum Topic (Supabase `topics.id`)
-                </label>
-                <select
-                  aria-label="Select Flashcards Target Topic"
-                  value={selectedTopicId}
-                  onChange={(e) => setSelectedTopicId(e.target.value)}
-                  className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-3.5 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-purple-500"
-                >
-                  <option value="">
-                    Auto-select or create default topic in {selectedModule?.title || 'selected module'}
-                  </option>
-                  {moduleTopics.map((topic) => (
-                    <option key={topic.id} value={topic.id}>
-                      {topic.title}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-[#9BAAC2]">
-                  Flashcards are permanently linked to the selected topic&apos;s Supabase UUID so students can study them after refresh.
-                </p>
-              </div>
-
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-purple-300 uppercase font-mono block">
                   Flashcard Set / Deck Builder ({flashcardItems.length} {flashcardItems.length === 1 ? 'Card' : 'Cards'})
@@ -1909,48 +1776,44 @@ export const ResourcePublishingPage: React.FC = () => {
             /* STANDARD RESOURCE CATEGORIES (1: Videos, 2: PPT, 3: Notes, 4: Interview) */
             <>
               {/* Title & Date */}
-              {!(selectedType === 'interview' && interviewMode === 'qa') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-bold text-[#F0F5FF] block mb-1">
-                      Resource Title <span className="text-[#397BFF]">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Distributed Consensus & Raft Architecture"
-                      value={topicTitle}
-                      onChange={(e) => setTopicTitle(e.target.value)}
-                      className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Curriculum Class Date *</label>
-                    <input
-                      type="date"
-                      required
-                      value={classDate}
-                      onChange={(e) => setClassDate(e.target.value)}
-                      className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Description */}
-              {!(selectedType === 'interview' && interviewMode === 'qa') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Description / Syllabus Notes</label>
-                  <textarea
-                    rows={2}
-                    placeholder="Outline key learning outcomes and competencies for students..."
-                    value={topicDesc}
-                    onChange={(e) => setTopicDesc(e.target.value)}
-                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">
+                    Resource Title <span className="text-[#397BFF]">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Distributed Consensus & Raft Architecture"
+                    value={topicTitle}
+                    onChange={(e) => setTopicTitle(e.target.value)}
+                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
                   />
                 </div>
-              )}
+
+                <div>
+                  <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Curriculum Class Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={classDate}
+                    onChange={(e) => setClassDate(e.target.value)}
+                    className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                  />
+                </div>
+              </div>
+
+              {/* Description */}
+              <div>
+                <label className="text-xs font-bold text-[#F0F5FF] block mb-1">Description / Syllabus Notes</label>
+                <textarea
+                  rows={2}
+                  placeholder="Outline key learning outcomes and competencies for students..."
+                  value={topicDesc}
+                  onChange={(e) => setTopicDesc(e.target.value)}
+                  className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                />
+              </div>
 
               {/* 1. VIDEOS FORM */}
               {selectedType === 'video' && (
@@ -2038,73 +1901,6 @@ export const ResourcePublishingPage: React.FC = () => {
               {/* 3. NOTES & DOCUMENTS (Supabase learning_resources table) */}
               {selectedType === 'notes' && (
                 <div className="p-4 bg-[#15233A] rounded-2xl border border-blue-500/20 space-y-4">
-                  {/* Topic Selector - Mandatory FK to public.topics.id */}
-                  <div className="p-4 bg-[#0A101D] rounded-xl border border-blue-500/30 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-blue-300 uppercase tracking-wider font-mono block">
-                        Target Curriculum Topic (`topics.id`) *
-                      </label>
-                      <span className="text-[10px] text-blue-400/80 font-mono">Mandatory Foreign Key</span>
-                    </div>
-
-                    {moduleTopics.length === 0 ? (
-                      <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl space-y-2">
-                        <div className="flex items-center gap-2 text-xs text-amber-300 font-semibold">
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                          <span>No existing topics in this module. Create one inline to attach notes:</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            placeholder="Enter new topic title (e.g. Core System Concepts)..."
-                            value={newTopicTitle}
-                            onChange={(e) => setNewTopicTitle(e.target.value)}
-                            className="flex-1 bg-[#15233A] border border-[#1F2E47] rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-blue-400"
-                          />
-                          <button
-                            type="button"
-                            disabled={isCreatingTopic || !newTopicTitle.trim()}
-                            onClick={() => handleQuickCreateTopic()}
-                            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition disabled:opacity-50"
-                          >
-                            {isCreatingTopic ? 'Creating...' : '+ Create Topic'}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <select
-                          aria-label="Select Target Curriculum Topic"
-                          value={selectedTopicId}
-                          onChange={(e) => setSelectedTopicId(e.target.value)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-blue-500 font-semibold cursor-pointer"
-                        >
-                          <option value="">Select Topic...</option>
-                          {moduleTopics.map((topic) => (
-                            <option key={topic.id} value={topic.id}>
-                              {topic.title}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex items-center justify-between text-[11px] text-[#9BAAC2]">
-                          <span>Notes are saved directly to `learning_resources` linked to this topic UUID.</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const tName = prompt('Enter new topic title:');
-                              if (tName && tName.trim()) {
-                                handleQuickCreateTopic(tName.trim());
-                              }
-                            }}
-                            className="text-blue-400 hover:text-blue-300 font-bold"
-                          >
-                            + Quick Add Topic
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
                   {/* Resource Type & Upload */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
@@ -2173,188 +1969,35 @@ export const ResourcePublishingPage: React.FC = () => {
                 </div>
               )}
 
-              {/* 4. INTERVIEW QUESTIONS & WORKFLOW (Requirement 6 & 9) */}
+              {/* 4. INTERVIEW QUESTIONS (Document / PDF Resource) */}
               {selectedType === 'interview' && (
                 <div className="p-4 bg-[#15233A] rounded-2xl border border-emerald-500/20 space-y-4">
-                  {/* Mode Selector */}
-                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#1F2E47]">
-                    <button
-                      type="button"
-                      onClick={() => setInterviewMode('qa')}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${interviewMode === 'qa'
-                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
-                        : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
-                        }`}
-                    >
-                      <HelpCircle className="w-3.5 h-3.5" />
-                      <span>Text-Based Q&A Editor (5s Countdown)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInterviewMode('doc')}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${interviewMode === 'doc'
-                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
-                        : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
-                        }`}
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>Document / PDF Resource</span>
-                    </button>
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold text-white uppercase font-mono tracking-wider">
+                      Document / PDF Resource
+                    </span>
                   </div>
 
-                  {interviewMode === 'qa' ? (
-                    /* Structured Q&A Editor */
-                    <div className="space-y-4">
-                      {/* Target Topic Selector (topics.id FK) */}
-                      <div className="p-3.5 bg-[#0A101D] rounded-2xl border border-emerald-500/20 space-y-1.5">
-                        <label className="text-xs font-bold text-emerald-300 uppercase tracking-wider font-mono block">
-                          3. Target Curriculum Topic (`topics.id`)
-                        </label>
-                        <select
-                          aria-label="Select Interview Target Topic"
-                          value={selectedTopicId}
-                          onChange={(e) => setSelectedTopicId(e.target.value)}
-                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3.5 py-2 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500"
-                        >
-                          <option value="">
-                            Auto-select or create topic in {selectedModule?.title || 'selected module'}
-                          </option>
-                          {moduleTopics.map((topic) => (
-                            <option key={topic.id} value={topic.id}>
-                              {topic.title}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                  <div>
+                    <label className="text-xs font-bold text-emerald-300 block flex items-center gap-1.5 mb-1">
+                      <HelpCircle className="w-4 h-4 text-emerald-400" />
+                      Interview Question Document URL (Google Docs, Drive PDF, Cheat Sheet) *
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      placeholder="https://docs.google.com/document/d/... or Drive PDF link"
+                      value={interviewDocUrl}
+                      onChange={(e) => setInterviewDocUrl(e.target.value)}
+                      className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500 font-mono"
+                    />
+                  </div>
 
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-emerald-300 uppercase font-mono block">
-                          Text-Based Interview Questions ({interviewQAList.length} {interviewQAList.length === 1 ? 'Question' : 'Questions'})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setInterviewQAList(prev => [
-                            ...prev,
-                            { id: String(Date.now()), question: '', answer: '', roleCategory: 'Full Stack Engineer' }
-                          ])}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-1.5 hover:bg-emerald-600/30 transition"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Add Question</span>
-                        </button>
-                      </div>
-
-                      {interviewQAList.map((item, idx) => (
-                        <div key={item.id} className="p-4 bg-[#0A101D] rounded-2xl border border-emerald-500/30 space-y-3 relative group">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center text-xs font-bold font-mono">
-                                {idx + 1}
-                              </span>
-                              <span className="text-xs font-bold text-white">Interview Question {idx + 1}</span>
-                            </div>
-
-                            {interviewQAList.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => setInterviewQAList(prev => prev.filter(q => q.id !== item.id))}
-                                className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition flex items-center gap-1 text-xs"
-                                title="Remove Question"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Remove Question</span>
-                              </button>
-                            )}
-                          </div>
-
-                          <div>
-                            <label className="text-xs font-bold text-white block mb-1">
-                              1. Question Field *
-                            </label>
-                            <textarea
-                              rows={2}
-                              required={interviewMode === 'qa'}
-                              placeholder="e.g. How does the event loop prioritize microtasks over macrotasks?"
-                              value={item.question}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setInterviewQAList(prev => prev.map(q => q.id === item.id ? { ...q, question: val } : q));
-                              }}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-xs font-bold text-white block mb-1">
-                              2. Answer Field *
-                            </label>
-                            <textarea
-                              rows={3}
-                              required={interviewMode === 'qa'}
-                              placeholder="e.g. Microtask queue (Promises, mutation observer) is drained completely between each macrotask tick before repaint..."
-                              value={item.answer}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setInterviewQAList(prev => prev.map(q => q.id === item.id ? { ...q, answer: val } : q));
-                              }}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl p-3 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-[11px] text-[#9BAAC2] block mb-1">Role / Tech Domain Category</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. Full Stack Engineer, Frontend, System Design"
-                              value={item.roleCategory}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setInterviewQAList(prev => prev.map(q => q.id === item.id ? { ...q, roleCategory: val } : q));
-                              }}
-                              className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
-                            />
-                          </div>
-                        </div>
-                      ))}
-
-                      <div className="flex items-center justify-start pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setInterviewQAList(prev => [
-                            ...prev,
-                            { id: String(Date.now()), question: '', answer: '', roleCategory: 'Full Stack Engineer' }
-                          ])}
-                          className="px-4 py-2 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-1.5 hover:bg-emerald-600/30 transition"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>Add Another Question</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    /* Document / PDF Cheat Sheet Form */
-                    <div className="space-y-4">
-                      <div>
-                        <label className="text-xs font-bold text-emerald-300 block flex items-center gap-1.5 mb-1">
-                          <HelpCircle className="w-4 h-4 text-emerald-400" />
-                          Interview Question Document URL (Google Docs, Drive PDF, Cheat Sheet) *
-                        </label>
-                        <input
-                          type="url"
-                          required={interviewMode === 'doc'}
-                          placeholder="https://docs.google.com/document/d/... or Drive PDF link"
-                          value={interviewDocUrl}
-                          onChange={(e) => setInterviewDocUrl(e.target.value)}
-                          className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-4 py-2.5 text-xs text-[#F0F5FF] outline-none focus:border-emerald-500 font-mono"
-                        />
-                      </div>
-
-                      <div className="p-3 bg-[#0A101D] rounded-xl border border-emerald-500/20 flex items-center gap-2.5 text-xs text-emerald-300">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span>Full sheet access enabled: students can view the entire cheat sheet or document without restrictions.</span>
-                      </div>
-                    </div>
-                  )}
+                  <div className="p-3 bg-[#0A101D] rounded-xl border border-emerald-500/20 flex items-center gap-2.5 text-xs text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Full sheet access enabled: students can view the entire cheat sheet or document without restrictions.</span>
+                  </div>
                 </div>
               )}
 

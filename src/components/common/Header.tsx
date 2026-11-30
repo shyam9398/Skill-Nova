@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   Bell, Shield, GraduationCap, Users, LogOut,
-  Menu, Sparkles, ChevronDown, Check, Sun, Moon, User as UserIcon
+  Menu, Sparkles, ChevronDown, Sun, Moon, User as UserIcon
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -28,6 +28,22 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
   const roleDropdownRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter(n => !n.read).length;
+
+  // Real-time notifications subscription synchronized with authenticated user
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setNotifications([]);
+      return;
+    }
+
+    const syncNotifs = () => {
+      setNotifications(dataService.getNotifications(currentUser.id));
+    };
+
+    syncNotifs();
+    void dataService.syncNotificationsFromSupabase();
+    return dataService.subscribe(syncNotifs);
+  }, [currentUser?.id]);
 
   const handleLogout = () => {
     logout(); // Triggers confirmation dialog
@@ -182,8 +198,11 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
           >
             <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center animate-pulse">
-                {unreadCount}
+              <span
+                data-testid="header-unread-badge"
+                className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center animate-pulse"
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}
           </button>
@@ -232,12 +251,12 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar }) => {
                         notif.read ? 'bg-white dark:bg-[#0D1833] text-[#73839B] dark:text-[#9BAAC5]' : 'bg-[#F5F9FF] dark:bg-[#0B1530] text-[#15243B] dark:text-[#F4F7FF]'
                       } hover:bg-[#EAF3FF] dark:hover:bg-[#132247]`}
                     >
-                      <div className="w-2 h-2 rounded-full mt-1.5 shrink-0 bg-[#00A3FF]" />
-                      <div className="flex-1">
-                        <div className="font-bold text-xs text-[#15243B] dark:text-[#F4F7FF]">{notif.title}</div>
+                      <div className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${notif.read ? 'bg-slate-300 dark:bg-slate-600' : 'bg-[#00A3FF]'}`} />
+                      <div className="flex-1 min-w-0">
+                        <div className="font-bold text-xs text-[#15243B] dark:text-[#F4F7FF] truncate">{notif.title}</div>
                         <div className="text-[#73839B] dark:text-[#9BAAC5] mt-0.5 text-[11px] leading-relaxed">{notif.message}</div>
                         <div className="text-[10px] text-[#73839B] dark:text-[#9BAAC5] mt-1 font-mono">
-                          {new Date(notif.created_at).toLocaleDateString()}
+                          {new Date(notif.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                         </div>
                       </div>
                     </div>

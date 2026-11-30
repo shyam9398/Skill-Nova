@@ -3,6 +3,8 @@ import { CheckCircle2, XCircle, Award, AlertCircle, ArrowRight, RotateCcw, Spark
 import type { QuizQuestion, QuizAttempt } from '../../types';
 import confetti from 'canvas-confetti';
 import { dataService } from '../../services/dataService';
+import { QuizCodeBlock } from '../quizzes/QuizCodeBlock';
+import { extractQuestionAndCode } from '../../utils/quizCodeUtils';
 
 interface QuizEngineProps {
   questions: QuizQuestion[];
@@ -160,9 +162,23 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
       {/* Question Card */}
       <div className="bg-[#101A2D] border border-[#1F2E47] rounded-2xl p-6 shadow-xl">
-        <h3 className="text-base md:text-lg font-bold text-[#F0F5FF] leading-snug mb-5">
-          {currentQ.question}
-        </h3>
+        {(() => {
+          const { questionText, code, language } = extractQuestionAndCode(
+            currentQ.question,
+            currentQ.code_snippet,
+            currentQ.code_language
+          );
+          return (
+            <div className="space-y-4 mb-5">
+              <h3 className="text-base md:text-lg font-bold text-[#F0F5FF] leading-snug">
+                {questionText}
+              </h3>
+              {code && (
+                <QuizCodeBlock code={code} language={language} />
+              )}
+            </div>
+          );
+        })()}
 
         {/* Options */}
         <div className="space-y-2.5">

@@ -8,6 +8,8 @@ import {
 import confetti from 'canvas-confetti';
 import { dataService } from '../../services/dataService';
 import { QuizPdfPreviewModal } from './QuizPdfPreviewModal';
+import { QuizCodeBlock } from './QuizCodeBlock';
+import { extractQuestionAndCode } from '../../utils/quizCodeUtils';
 import type { Quiz, QuizAttempt, QuizLeaderboardEntry } from '../../types';
 
 interface GlobalQuizLeaderboardViewProps {
@@ -488,7 +490,21 @@ export const GlobalQuizLeaderboardView: React.FC<GlobalQuizLeaderboardViewProps>
                         </span>
                       </div>
 
-                      <p className="font-semibold text-slate-900 dark:text-white">{q.question}</p>
+                      {(() => {
+                        const { questionText, code, language } = extractQuestionAndCode(
+                          q.question,
+                          q.code_snippet,
+                          q.code_language
+                        );
+                        return (
+                          <>
+                            <p className="font-semibold text-slate-900 dark:text-white">{questionText}</p>
+                            {code && (
+                              <QuizCodeBlock code={code} language={language} compact />
+                            )}
+                          </>
+                        );
+                      })()}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
                         <div className={`p-2 rounded-xl border ${isCorrect ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300' : 'bg-rose-50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300'}`}>

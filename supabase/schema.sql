@@ -440,6 +440,8 @@ CREATE TABLE IF NOT EXISTS public.quiz_questions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     quiz_id UUID REFERENCES public.quizzes(id) ON DELETE CASCADE,
     question TEXT NOT NULL,
+    code_snippet TEXT,
+    code_language TEXT,
     options JSONB NOT NULL DEFAULT '[]'::jsonb,
     marks NUMERIC(4,2) NOT NULL DEFAULT 1,
     order_index INT NOT NULL DEFAULT 1,

@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   MessageSquare, UserCheck, Plus, ThumbsUp, MessageCircle, Send,
-  HelpCircle, Clock, CheckCircle2, AlertCircle, Code, Filter, Sparkles
+  HelpCircle, AlertCircle, Trash2
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { dataService } from '../../services/dataService';
@@ -9,7 +10,10 @@ import type { DiscussionPost, DiscussionReply, MentorRequest, Course } from '../
 
 export const StudentDiscussionPage: React.FC = () => {
   const { currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<'general' | 'mentor'>('general');
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<'general' | 'mentor'>(() =>
+    searchParams.get('tab') === 'mentor' ? 'mentor' : 'general'
+  );
 
   // General Discussion State
   const [discussions, setDiscussions] = useState<DiscussionPost[]>([]);
@@ -22,81 +26,201 @@ export const StudentDiscussionPage: React.FC = () => {
   const [replyInput, setReplyInput] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
 
+  // Action loading & feedback state (prevents duplicate submissions & exposes errors)
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isCreatingPost, setIsCreatingPost] = useState(false);
+  const [isSendingReply, setIsSendingReply] = useState(false);
+  const [isSendingMentorReply, setIsSendingMentorReply] = useState(false);
+  const [likingPostId, setLikingPostId] = useState<string | null>(null);
+
   // Request a Mentor State
   const [mentorRequests, setMentorRequests] = useState<MentorRequest[]>([]);
   const [showMentorModal, setShowMentorModal] = useState(false);
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState('');
-  const [doubtTopic, setDoubtTopic] = useState('');
+  const [doubtTopic, _setDoubtTopic] = useState('');
   const [doubtTitle, setDoubtTitle] = useState('');
   const [doubtDescription, setDoubtDescription] = useState('');
   const [codeSnippet, setCodeSnippet] = useState('');
-  const [mentorPriority, setMentorPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [mentorPriority, _setMentorPriority] = useState<'low' | 'medium' | 'high'>('medium');
   const [selectedRequest, setSelectedRequest] = useState<MentorRequest | null>(null);
   const [mentorReplyInput, setMentorReplyInput] = useState('');
 
+  const selectedPostIdRef = useRef<string | null>(null);
+  const selectedRequestIdRef = useRef<string | null>(null);
+
   useEffect(() => {
+    selectedPostIdRef.current = selectedPost?.id || null;
+  }, [selectedPost?.id]);
+
+  useEffect(() => {
+    selectedRequestIdRef.current = selectedRequest?.id || null;
+  }, [selectedRequest?.id]);
+
+  useEffect(() => {
+    void dataService.syncUsersFromSupabase();
     void dataService.syncDiscussionsFromSupabase();
+    void dataService.syncDiscussionRepliesFromSupabase();
     void dataService.syncMentorRequestsFromSupabase();
+    void dataService.syncMentorRequestRepliesFromSupabase();
     void dataService.syncCoursesFromSupabase();
+
     const refresh = () => {
-      setDiscussions(dataService.getDiscussions());
+      const nextDiscussions = dataService.getDiscussions();
+      setDiscussions(nextDiscussions);
+
+      const curPostId = selectedPostIdRef.current;
+      if (curPostId) {
+        const refreshedPost = nextDiscussions.find(p => p.id === curPostId) || null;
+        setSelectedPost(refreshedPost);
+        setPostReplies(refreshedPost ? dataService.getDiscussionReplies(curPostId) : []);
+      }
+
       if (currentUser) {
-        // Enforce private channel: student only receives their own mentor requests
-        setMentorRequests(dataService.getMentorRequests(currentUser.id));
+        const nextRequests = dataService.getMentorRequests(currentUser.id);
+        setMentorRequests(nextRequests);
         setCourses(dataService.getEnrolledCoursesForStudent(currentUser.id));
+
+        const curReqId = selectedRequestIdRef.current;
+        if (curReqId) {
+          const refreshedReq = nextRequests.find(r => r.id === curReqId) || null;
+          setSelectedRequest(refreshedReq);
+        }
       }
     };
+
     refresh();
     return dataService.subscribe(refresh);
   }, [currentUser]);
 
+  // Deep-link via notification URL parameters (?tab=...&post=...&request=...)
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    const postIdParam = searchParams.get('post');
+    const reqIdParam = searchParams.get('request');
+
+    if (tabParam === 'mentor' || reqIdParam) {
+      setActiveTab('mentor');
+    } else if (tabParam === 'general' || postIdParam) {
+      setActiveTab('general');
+    }
+
+    if (postIdParam && discussions.length > 0) {
+      const targetPost = discussions.find(p => p.id === postIdParam);
+      if (targetPost) {
+        setSelectedPost(targetPost);
+        setPostReplies(dataService.getDiscussionReplies(targetPost.id));
+      }
+    }
+
+    if (reqIdParam && mentorRequests.length > 0) {
+      const targetReq = mentorRequests.find(r => r.id === reqIdParam);
+      if (targetReq) {
+        setSelectedRequest(targetReq);
+      }
+    }
+  }, [searchParams, discussions, mentorRequests]);
+
   useEffect(() => {
     if (selectedPost) {
       setPostReplies(dataService.getDiscussionReplies(selectedPost.id));
+    } else {
+      setPostReplies([]);
     }
-  }, [selectedPost, discussions]);
+  }, [selectedPost]);
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim() || !newContent.trim()) return;
+    if (!newTitle.trim() || !newContent.trim() || isCreatingPost) return;
 
-    await dataService.createDiscussionPost({
-      title: newTitle,
-      content: newContent,
-      category: newCategory,
-      author_id: currentUser?.id,
-      author_name: currentUser?.full_name,
-      author_avatar: currentUser?.avatar_url,
-      author_batch: currentUser?.year_of_study || 'Batch 2027',
-      tags: [newCategory.toUpperCase(), 'SkillNova']
-    });
+    setIsCreatingPost(true);
+    setActionError(null);
+    try {
+      const created = await dataService.createDiscussionPost({
+        title: newTitle.trim(),
+        content: newContent.trim(),
+        category: newCategory,
+        author_id: currentUser?.id,
+        author_name: currentUser?.full_name,
+        author_avatar: currentUser?.avatar_url,
+        author_batch: currentUser?.year_of_study || 'Batch 2027',
+        tags: [newCategory.toUpperCase(), 'SkillNova']
+      });
 
-    setNewTitle('');
-    setNewContent('');
-    setShowNewPostModal(false);
+      setNewTitle('');
+      setNewContent('');
+      setShowNewPostModal(false);
+      setSelectedPost(created);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to publish discussion. Please try again.');
+    } finally {
+      setIsCreatingPost(false);
+    }
   };
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyInput.trim() || !selectedPost) return;
+    if (!replyInput.trim() || !selectedPost || isSendingReply) return;
 
-    await dataService.addDiscussionReply({
-      post_id: selectedPost.id,
-      content: replyInput,
-      author_id: currentUser?.id,
-      author_name: currentUser?.full_name,
-      author_avatar: currentUser?.avatar_url,
-      author_role: 'student'
-    });
+    setIsSendingReply(true);
+    setActionError(null);
+    try {
+      await dataService.addDiscussionReply({
+        post_id: selectedPost.id,
+        content: replyInput.trim(),
+        author_id: currentUser?.id,
+        author_name: currentUser?.full_name,
+        author_avatar: currentUser?.avatar_url,
+        author_role: currentUser?.role || 'student'
+      });
 
-    setReplyInput('');
-    setPostReplies(dataService.getDiscussionReplies(selectedPost.id));
+      setReplyInput('');
+      setPostReplies(dataService.getDiscussionReplies(selectedPost.id));
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to send reply. Please try again.');
+    } finally {
+      setIsSendingReply(false);
+    }
   };
 
-  const handleLikePost = (postId: string) => {
-    if (!currentUser) return;
-    dataService.toggleLikeDiscussion(postId, currentUser.id);
+  const handleLikePost = async (postId: string) => {
+    if (!currentUser || likingPostId === postId) return;
+    setLikingPostId(postId);
+    setActionError(null);
+    try {
+      await dataService.toggleLikeDiscussion(postId, currentUser.id);
+    } catch (err: any) {
+      setActionError(err?.message || 'Unable to update like right now.');
+    } finally {
+      setLikingPostId(null);
+    }
+  };
+
+  const handleDeletePost = async (postId: string) => {
+    if (!window.confirm('Delete this discussion thread and all of its replies permanently?')) return;
+    setActionError(null);
+    try {
+      await dataService.deleteDiscussionPost(postId);
+      if (selectedPost?.id === postId) {
+        setSelectedPost(null);
+        setPostReplies([]);
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to delete discussion.');
+    }
+  };
+
+  const handleDeleteReply = async (replyId: string) => {
+    if (!window.confirm('Delete this reply?')) return;
+    setActionError(null);
+    try {
+      await dataService.deleteDiscussionReply(replyId);
+      if (selectedPost) {
+        setPostReplies(dataService.getDiscussionReplies(selectedPost.id));
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to delete reply.');
+    }
   };
 
   const handleCreateMentorRequest = async (e: React.FormEvent) => {
@@ -104,43 +228,56 @@ export const StudentDiscussionPage: React.FC = () => {
     if (!doubtTitle.trim() || !doubtDescription.trim() || !selectedCourseId) return;
 
     const course = courses.find(c => c.id === selectedCourseId);
+    setActionError(null);
+    try {
+      const created = await dataService.createMentorRequest({
+        student_id: currentUser?.id,
+        student_name: currentUser?.full_name,
+        student_email: currentUser?.email,
+        course_id: selectedCourseId,
+        course_title: course?.title || 'Enrolled Course',
+        topic_title: doubtTopic || 'Course Curriculum',
+        assigned_mentor_name: course?.mentor_name || 'Assigned Mentor',
+        doubt_title: doubtTitle,
+        doubt_description: doubtDescription,
+        code_snippet: codeSnippet || undefined,
+        priority: mentorPriority
+      });
 
-    await dataService.createMentorRequest({
-      student_id: currentUser?.id,
-      student_name: currentUser?.full_name,
-      student_email: currentUser?.email,
-      course_id: selectedCourseId,
-      course_title: course?.title || 'Enrolled Course',
-      topic_title: doubtTopic || 'Course Curriculum',
-      assigned_mentor_name: course?.mentor_name || 'Assigned Mentor',
-      doubt_title: doubtTitle,
-      doubt_description: doubtDescription,
-      code_snippet: codeSnippet || undefined,
-      priority: mentorPriority
-    });
-
-    setDoubtTitle('');
-    setDoubtDescription('');
-    setCodeSnippet('');
-    setShowMentorModal(false);
+      setDoubtTitle('');
+      setDoubtDescription('');
+      setCodeSnippet('');
+      setShowMentorModal(false);
+      setSelectedRequest(created);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to submit mentor request.');
+    }
   };
 
   const handleSendMentorReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mentorReplyInput.trim() || !selectedRequest) return;
+    if (!mentorReplyInput.trim() || !selectedRequest || isSendingMentorReply) return;
 
-    const updated = await dataService.addMentorRequestReply({
-      request_id: selectedRequest.id,
-      content: mentorReplyInput,
-      author_id: currentUser?.id,
-      author_name: currentUser?.full_name,
-      author_role: 'student'
-    });
+    setIsSendingMentorReply(true);
+    setActionError(null);
+    try {
+      const updated = await dataService.addMentorRequestReply({
+        request_id: selectedRequest.id,
+        content: mentorReplyInput.trim(),
+        author_id: currentUser?.id,
+        author_name: currentUser?.full_name,
+        author_role: currentUser?.role || 'student'
+      });
 
-    if (updated) {
-      setSelectedRequest(updated);
+      if (updated) {
+        setSelectedRequest(updated);
+      }
+      setMentorReplyInput('');
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to send reply.');
+    } finally {
+      setIsSendingMentorReply(false);
     }
-    setMentorReplyInput('');
   };
 
   const filteredDiscussions = discussions.filter(d => {
@@ -195,6 +332,18 @@ export const StudentDiscussionPage: React.FC = () => {
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-500/15 border border-rose-300 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError(null)} className="text-[11px] font-bold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* ================= CHANNEL A: GENERAL DISCUSSION ================= */}
       {activeTab === 'general' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -203,7 +352,7 @@ export const StudentDiscussionPage: React.FC = () => {
             {/* Filter and New Post Trigger */}
             <div className="flex items-center justify-between gap-3 bg-white dark:bg-[#0B1530] p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs">
               <div className="flex items-center gap-1.5 overflow-x-auto">
-                {['all', 'tech', 'project', 'resources'].map(cat => (
+                {['all', 'general', 'tech', 'project', 'resources'].map(cat => (
                   <button
                     key={cat}
                     onClick={() => setFilterCategory(cat)}
@@ -267,9 +416,24 @@ export const StudentDiscussionPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#15233A] text-[#176BFF] dark:text-[#00D1FF] border border-slate-200 dark:border-white/10">
-                        {post.category}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#15233A] text-[#176BFF] dark:text-[#00D1FF] border border-slate-200 dark:border-white/10">
+                          {post.category}
+                        </span>
+                        {currentUser?.id === post.author_id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeletePost(post.id);
+                            }}
+                            title="Delete discussion"
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-3">
@@ -281,11 +445,13 @@ export const StudentDiscussionPage: React.FC = () => {
 
                     <div className="flex items-center gap-4 mt-4 pt-3 border-t border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-[#9BAAC2]">
                       <button
+                        type="button"
+                        disabled={likingPostId === post.id}
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleLikePost(post.id);
+                          void handleLikePost(post.id);
                         }}
-                        className={`flex items-center gap-1.5 font-semibold transition ${
+                        className={`flex items-center gap-1.5 font-semibold transition disabled:opacity-60 ${
                           hasLiked ? 'text-[#176BFF] dark:text-[#00D1FF]' : 'hover:text-[#176BFF] dark:hover:text-[#00D1FF]'
                         }`}
                       >
@@ -309,9 +475,14 @@ export const StudentDiscussionPage: React.FC = () => {
             {selectedPost ? (
               <div className="bg-white dark:bg-[#0B1530] rounded-3xl border border-slate-200 dark:border-white/10 p-5 shadow-sm space-y-4 sticky top-24">
                 <div className="border-b border-slate-200 dark:border-white/10 pb-3">
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#EAF3FF] dark:bg-[#00A8FF]/20 text-[#176BFF] dark:text-[#00E5FF] font-mono">
-                    {selectedPost.category}
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#EAF3FF] dark:bg-[#00A8FF]/20 text-[#176BFF] dark:text-[#00E5FF] font-mono">
+                      {selectedPost.category}
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">
+                      {selectedPost.replies_count} {selectedPost.replies_count === 1 ? 'Reply' : 'Replies'} • {selectedPost.likes_count} {selectedPost.likes_count === 1 ? 'Like' : 'Likes'}
+                    </span>
+                  </div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white mt-2">
                     {selectedPost.title}
                   </h3>
@@ -327,26 +498,48 @@ export const StudentDiscussionPage: React.FC = () => {
                       No replies yet. Join the conversation!
                     </div>
                   ) : (
-                    postReplies.map(reply => (
-                      <div key={reply.id} className="p-3 bg-slate-50 dark:bg-[#101A2D] rounded-2xl border border-slate-200 dark:border-white/10 text-xs space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-900 dark:text-white text-[11px] flex items-center gap-1.5">
-                            {reply.author_name}
-                            {reply.author_role !== 'student' && (
-                              <span className="text-[9px] bg-[#EAF3FF] dark:bg-[#00A8FF]/20 text-[#176BFF] dark:text-[#00E5FF] px-1.5 py-0.2 rounded font-bold">
-                                MENTOR
+                    postReplies.map(reply => {
+                      const isMentorReply = reply.author_role === 'admin' || reply.author_role === 'sub_admin';
+                      return (
+                        <div
+                          key={reply.id}
+                          className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                            isMentorReply
+                              ? 'bg-[#EAF3FF]/70 dark:bg-[#15233A] border-[#00A3FF]/30'
+                              : 'bg-slate-50 dark:bg-[#101A2D] border-slate-200 dark:border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white text-[11px] flex items-center gap-1.5 flex-wrap">
+                              {reply.author_name}
+                              {isMentorReply && (
+                                <span className="text-[9px] bg-[#176BFF] text-white dark:bg-[#00A8FF]/25 dark:text-[#00E5FF] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
+                                  {reply.author_role === 'admin' ? 'MENTOR • ADMIN' : 'MENTOR'}
+                                </span>
+                              )}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">
+                                {new Date(reply.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                               </span>
-                            )}
-                          </span>
-                          <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">
-                            {new Date(reply.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </span>
+                              {currentUser?.id === reply.author_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteReply(reply.id)}
+                                  title="Delete reply"
+                                  className="text-slate-400 hover:text-rose-500 transition"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px] whitespace-pre-wrap">
+                            {reply.content}
+                          </p>
                         </div>
-                        <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-                          {reply.content}
-                        </p>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -356,12 +549,14 @@ export const StudentDiscussionPage: React.FC = () => {
                     type="text"
                     value={replyInput}
                     onChange={(e) => setReplyInput(e.target.value)}
+                    disabled={isSendingReply}
                     placeholder="Write a reply..."
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#101A2D] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-hidden focus:border-[#176BFF]"
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#101A2D] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-hidden focus:border-[#176BFF] disabled:opacity-60"
                   />
                   <button
                     type="submit"
-                    className="p-2 rounded-xl bg-[#176BFF] hover:bg-[#1358d4] text-white transition shadow-sm"
+                    disabled={isSendingReply || !replyInput.trim()}
+                    className="p-2 rounded-xl bg-[#176BFF] hover:bg-[#1358d4] text-white transition shadow-sm disabled:opacity-50"
                   >
                     <Send className="w-4 h-4" />
                   </button>

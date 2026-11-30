@@ -28,6 +28,8 @@ import { dataService } from '../../services/dataService';
 import { useAuth } from '../../context/AuthContext';
 import { GlobalQuizLeaderboardView } from '../../components/quizzes/GlobalQuizLeaderboardView';
 import { QuizPdfPreviewModal } from '../../components/quizzes/QuizPdfPreviewModal';
+import { QuizCodeBlock } from '../../components/quizzes/QuizCodeBlock';
+import { extractQuestionAndCode } from '../../utils/quizCodeUtils';
 import type { Quiz, QuizAttempt, QuizLeaderboardEntry, QuizQuestionItem } from '../../types';
 
 export const StudentQuizzesPage: React.FC = () => {
@@ -343,9 +345,23 @@ export const StudentQuizzesPage: React.FC = () => {
               </span>
             </div>
 
-            <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white leading-relaxed">
-              {currentQ.question}
-            </h3>
+            {(() => {
+              const { questionText, code, language } = extractQuestionAndCode(
+                currentQ.question,
+                currentQ.code_snippet,
+                currentQ.code_language
+              );
+              return (
+                <>
+                  <h3 className="text-base md:text-lg font-bold text-slate-900 dark:text-white leading-relaxed">
+                    {questionText}
+                  </h3>
+                  {code && (
+                    <QuizCodeBlock code={code} language={language} />
+                  )}
+                </>
+              );
+            })()}
 
             {/* Options */}
             <div className="space-y-3 pt-2">

@@ -73,6 +73,11 @@ export const ResourcePublishingPage: React.FC = () => {
   const [editFcQuestion, setEditFcQuestion] = useState('');
   const [editFcAnswer, setEditFcAnswer] = useState('');
   const [editFcDifficulty, setEditFcDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [editFcReleaseAction, setEditFcReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editFcScheduleDate, setEditFcScheduleDate] = useState('');
+  const [editFcScheduleHour, setEditFcScheduleHour] = useState('10');
+  const [editFcScheduleMinute, setEditFcScheduleMinute] = useState('00');
+  const [editFcSchedulePeriod, setEditFcSchedulePeriod] = useState<'AM' | 'PM'>('AM');
 
   const [editingInterview, setEditingInterview] = useState<any | null>(null);
   const [editIqQuestion, setEditIqQuestion] = useState('');
@@ -86,6 +91,13 @@ export const ResourcePublishingPage: React.FC = () => {
   const [scheduleMinute, setScheduleMinute] = useState('00');
   const [schedulePeriod, setSchedulePeriod] = useState<'AM' | 'PM'>('AM');
   const [selectedTimezone] = useState('Asia/Kolkata');
+
+  // Edit Topic Publishing Automation State
+  const [editReleaseAction, setEditReleaseAction] = useState<'release' | 'hold'>('release');
+  const [editScheduleDate, setEditScheduleDate] = useState('');
+  const [editScheduleHour, setEditScheduleHour] = useState('10');
+  const [editScheduleMinute, setEditScheduleMinute] = useState('00');
+  const [editSchedulePeriod, setEditSchedulePeriod] = useState<'AM' | 'PM'>('AM');
 
   // Feedback banner
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -253,9 +265,16 @@ export const ResourcePublishingPage: React.FC = () => {
         if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
         const hourStr = String(hour24).padStart(2, '0');
         const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-        const scheduledIso = !isReleased
-          ? new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).toISOString()
-          : undefined;
+        let scheduledIso: string | undefined = undefined;
+        if (!isReleased) {
+          const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+          if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+            setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+            setIsSubmitting(false);
+            return;
+          }
+          scheduledIso = new Date(scheduledMs).toISOString();
+        }
 
         // Resolve valid topics.id UUID (never pass module_id/sub_module_id as topic_id)
         const targetTopic = selectedTopicId
@@ -312,9 +331,16 @@ export const ResourcePublishingPage: React.FC = () => {
         if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
         const hourStr = String(hour24).padStart(2, '0');
         const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-        const scheduledIso = !isReleased
-          ? new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).toISOString()
-          : undefined;
+        let scheduledIso: string | undefined = undefined;
+        if (!isReleased) {
+          const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+          if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+            setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+            setIsSubmitting(false);
+            return;
+          }
+          scheduledIso = new Date(scheduledMs).toISOString();
+        }
 
         // Resolve valid topics.id UUID (or reuse/create module topic container; never pass module_id as topic_id)
         const targetTopic = selectedTopicId
@@ -347,9 +373,8 @@ export const ResourcePublishingPage: React.FC = () => {
         loadData();
         setFeedback({
           type: 'success',
-          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase! Status: ${
-            isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
-          }`
+          message: `${validQAs.length} Interview Question(s) saved permanently to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
+            }`
         });
         setTimeout(() => setFeedback(null), 5000);
       } catch (err: any) {
@@ -393,9 +418,15 @@ export const ResourcePublishingPage: React.FC = () => {
     if (schedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
     const hourStr = String(hour24).padStart(2, '0');
     const minStr = String(parseInt(scheduleMinute, 10) || 0).padStart(2, '0');
-    const scheduledIso = !isReleased
-      ? new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).toISOString()
-      : undefined;
+    let scheduledIso: string | undefined = undefined;
+    if (!isReleased) {
+      const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+      if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+        setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+        return;
+      }
+      scheduledIso = new Date(scheduledMs).toISOString();
+    }
 
     let payload: Partial<Topic> = {
       course_id: selectedCourseId,
@@ -409,8 +440,10 @@ export const ResourcePublishingPage: React.FC = () => {
       timezone: selectedTimezone,
       is_published: isReleased,
       release_status: isReleased ? 'released' : 'scheduled',
+      release_mode: isReleased ? 'immediate' : 'scheduled',
       scheduled_release_at: scheduledIso,
       released_at: isReleased ? new Date().toISOString() : undefined,
+      published_at: isReleased ? new Date().toISOString() : undefined,
       released_by: 'Administrator'
     };
 
@@ -483,9 +516,8 @@ export const ResourcePublishingPage: React.FC = () => {
 
       setFeedback({
         type: 'success',
-        message: `Resource "${createdTopic.title}" saved successfully to Supabase! Status: ${
-          isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
-        }`
+        message: `Resource "${createdTopic.title}" saved successfully to Supabase! Status: ${isReleased ? 'RELEASED Immediately' : `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)`
+          }`
       });
       setTimeout(() => setFeedback(null), 5000);
     } catch (err: any) {
@@ -544,11 +576,10 @@ export const ResourcePublishingPage: React.FC = () => {
       {/* Feedback banner */}
       {feedback && (
         <div
-          className={`p-4 rounded-2xl text-xs font-semibold flex items-center justify-between shadow-lg transition-all ${
-            feedback.type === 'success'
-              ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
-              : 'bg-rose-500/20 border border-rose-500/40 text-rose-300'
-          }`}
+          className={`p-4 rounded-2xl text-xs font-semibold flex items-center justify-between shadow-lg transition-all ${feedback.type === 'success'
+            ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
+            : 'bg-rose-500/20 border border-rose-500/40 text-rose-300'
+            }`}
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <AlertCircle className="w-4 h-4 text-rose-400" />}
@@ -655,17 +686,15 @@ export const ResourcePublishingPage: React.FC = () => {
               key={item.type}
               type="button"
               onClick={() => setSelectedType(item.type)}
-              className={`p-4 rounded-2xl border text-xs font-bold transition flex flex-col items-center gap-2 text-center ${
-                isSelected
-                  ? 'bg-[#00A8FF] text-white border-[#00A8FF] shadow-lg shadow-[#00A8FF]/25 scale-102'
-                  : 'bg-[#101A2D] text-[#9BAAC2] hover:text-[#F0F5FF] border-[#1F2E47] hover:bg-[#15233A]'
-              }`}
+              className={`p-4 rounded-2xl border text-xs font-bold transition flex flex-col items-center gap-2 text-center ${isSelected
+                ? 'bg-[#00A8FF] text-white border-[#00A8FF] shadow-lg shadow-[#00A8FF]/25 scale-102'
+                : 'bg-[#101A2D] text-[#9BAAC2] hover:text-[#F0F5FF] border-[#1F2E47] hover:bg-[#15233A]'
+                }`}
             >
               <Icon className={`w-5 h-5 ${isSelected ? 'text-white' : item.color}`} />
               <span>{item.label}</span>
-              <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${
-                isSelected ? 'bg-white/20 text-white' : 'bg-white/5 text-[#9BAAC2]'
-              }`}>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono ${isSelected ? 'bg-white/20 text-white' : 'bg-white/5 text-[#9BAAC2]'
+                }`}>
                 {item.count} Records
               </span>
             </button>
@@ -687,7 +716,7 @@ export const ResourcePublishingPage: React.FC = () => {
         </div>
 
         <form onSubmit={handleSaveResource} className="space-y-5">
-          
+
           {/* CATEGORY 5: FLASHCARDS MULTI-CARD FORM (Requirement 5) */}
           {selectedType === 'flashcards' ? (
             <div className="space-y-4">
@@ -833,11 +862,10 @@ export const ResourcePublishingPage: React.FC = () => {
                         onClick={() => {
                           setFlashcardItems(prev => prev.map(fc => fc.id === item.id ? { ...fc, difficulty: diff } : fc));
                         }}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold uppercase transition ${
-                          item.difficulty === diff
-                            ? 'bg-purple-600 text-white shadow-sm'
-                            : 'bg-[#0A101D] border border-white/10 text-slate-400'
-                        }`}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold uppercase transition ${item.difficulty === diff
+                          ? 'bg-purple-600 text-white shadow-sm'
+                          : 'bg-[#0A101D] border border-white/10 text-slate-400'
+                          }`}
                       >
                         {diff}
                       </button>
@@ -845,6 +873,153 @@ export const ResourcePublishingPage: React.FC = () => {
                   </div>
                 </div>
               ))}
+
+              {/* Release Schedule Selector for Flashcards (Immediate vs Scheduled in IST) */}
+              <div className="p-4 sm:p-5 bg-[#15233A] rounded-2xl border border-white/10 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold text-white uppercase font-mono tracking-wider block">
+                      RELEASE &amp; PUBLISHING AUTOMATION
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
+                    Mode: {releaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <label
+                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${
+                      releaseAction === 'release'
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 shadow-md shadow-emerald-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action_flashcard"
+                      checked={releaseAction === 'release'}
+                      onChange={() => setReleaseAction('release')}
+                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
+                        RELEASE Immediately
+                      </div>
+                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                        Instantly available to enrolled students.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${
+                      releaseAction === 'hold'
+                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 shadow-md shadow-amber-500/10'
+                        : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="release_action_flashcard"
+                      checked={releaseAction === 'hold'}
+                      onChange={() => setReleaseAction('hold')}
+                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 inline-block"></span>
+                        HOLD / Scheduled Release
+                      </div>
+                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                        Hidden until scheduled timestamp arrives.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {releaseAction === 'hold' && (
+                  <div className="p-4 bg-[#0A101D] rounded-2xl border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-white/5">
+                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        Automated Release Schedule
+                      </span>
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#00A3FF]/20 text-[#00A3FF] border border-[#00A3FF]/40">
+                        Timezone: Asia/Kolkata (IST)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Date *
+                        </label>
+                        <input
+                          type="date"
+                          value={scheduleDate}
+                          onChange={(e) => setScheduleDate(e.target.value)}
+                          className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-semibold text-[#9BAAC2] block mb-1">
+                          Release Time (IST) *
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label="Select Flashcard Release Hour"
+                            value={scheduleHour}
+                            onChange={(e) => setScheduleHour(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2.5 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                              <option key={h} value={h} className="bg-[#11192A]">{h}</option>
+                            ))}
+                          </select>
+                          <span className="text-white font-bold">:</span>
+                          <select
+                            aria-label="Select Flashcard Release Minute"
+                            value={scheduleMinute}
+                            onChange={(e) => setScheduleMinute(e.target.value)}
+                            className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2.5 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                          >
+                            {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                              <option key={m} value={m} className="bg-[#11192A]">{m}</option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center rounded-xl bg-[#15233A] border border-[#1F2E47] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setSchedulePeriod('AM')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${schedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              AM
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSchedulePeriod('PM')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${schedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
+                            >
+                              PM
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-[#9BAAC2] font-mono bg-white/5 p-2 rounded-lg">
+                      Scheduled Availability: <strong className="text-white">{scheduleDate} at {scheduleHour}:{scheduleMinute} {schedulePeriod} (IST)</strong>.
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="flex items-center justify-between pt-2">
                 <button
@@ -1077,11 +1252,10 @@ export const ResourcePublishingPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setInterviewMode('qa')}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                        interviewMode === 'qa'
-                          ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
-                          : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
-                      }`}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${interviewMode === 'qa'
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
+                        : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
+                        }`}
                     >
                       <HelpCircle className="w-3.5 h-3.5" />
                       <span>Text-Based Q&A Editor (5s Countdown)</span>
@@ -1089,11 +1263,10 @@ export const ResourcePublishingPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setInterviewMode('doc')}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                        interviewMode === 'doc'
-                          ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
-                          : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
-                      }`}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${interviewMode === 'doc'
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
+                        : 'bg-[#0A101D] text-[#9BAAC2] hover:text-white border border-white/5'
+                        }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
                       <span>Document / PDF Resource</span>
@@ -1298,48 +1471,65 @@ export const ResourcePublishingPage: React.FC = () => {
               )}
 
               {/* Release Schedule Selector (Immediate vs Scheduled in IST) */}
-              <div className="p-4 bg-[#15233A] rounded-2xl border border-white/5 space-y-3">
-                <span className="text-xs font-bold text-white uppercase font-mono block">
-                  Release & Publishing Automation
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-4 sm:p-5 bg-[#15233A] rounded-2xl border border-white/10 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold text-white uppercase font-mono tracking-wider block">
+                      RELEASE &amp; PUBLISHING AUTOMATION
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
+                    Mode: {releaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <label
-                    className={`p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer transition ${
-                      releaseAction === 'release'
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
-                        : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
-                    }`}
+                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${releaseAction === 'release'
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 shadow-md shadow-emerald-500/10'
+                      : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                      }`}
                   >
                     <input
                       type="radio"
                       name="release_action"
                       checked={releaseAction === 'release'}
                       onChange={() => setReleaseAction('release')}
-                      className="w-4 h-4 text-emerald-500"
+                      className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500 cursor-pointer"
                     />
                     <div>
-                      <div className="text-xs font-bold text-white">RELEASE Immediately</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Instantly available to enrolled students</div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
+                        RELEASE Immediately
+                      </div>
+                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                        Instantly available to enrolled students.
+                      </div>
                     </div>
                   </label>
 
                   <label
-                    className={`p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer transition ${
-                      releaseAction === 'hold'
-                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
-                        : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
-                    }`}
+                    className={`p-4 rounded-2xl border-2 flex items-start gap-3.5 cursor-pointer transition-all ${releaseAction === 'hold'
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 shadow-md shadow-amber-500/10'
+                      : 'bg-[#0A101D] border-white/10 text-[#9BAAC2] hover:border-white/20'
+                      }`}
                   >
                     <input
                       type="radio"
                       name="release_action"
                       checked={releaseAction === 'hold'}
                       onChange={() => setReleaseAction('hold')}
-                      className="w-4 h-4 text-amber-500"
+                      className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500 cursor-pointer"
                     />
                     <div>
-                      <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
-                      <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp arrives</div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 inline-block"></span>
+                        HOLD / Scheduled Release
+                      </div>
+                      <div className="text-[11px] text-[#9BAAC2] mt-0.5">
+                        Hidden until scheduled timestamp arrives.
+                      </div>
                     </div>
                   </label>
                 </div>
@@ -1400,18 +1590,16 @@ export const ResourcePublishingPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setSchedulePeriod('AM')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                                schedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
-                              }`}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${schedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
                             >
                               AM
                             </button>
                             <button
                               type="button"
                               onClick={() => setSchedulePeriod('PM')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                                schedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
-                              }`}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${schedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                                }`}
                             >
                               PM
                             </button>
@@ -1463,51 +1651,116 @@ export const ResourcePublishingPage: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {existingFlashcards.map(fc => (
-                  <div key={fc.id} className="p-4 rounded-2xl bg-[#15233A] border border-white/5 space-y-2 relative group hover:border-purple-500/30 transition">
-                    <div className="flex items-center justify-between">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-purple-500/20 text-purple-300">
-                        {fc.difficulty || 'Medium'}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingFlashcard(fc);
-                            setEditFcQuestion(fc.question);
-                            setEditFcAnswer(fc.answer);
-                            setEditFcDifficulty(fc.difficulty || 'medium');
-                          }}
-                          className="text-blue-400 hover:text-blue-300 p-1 opacity-70 hover:opacity-100 transition"
-                          title="Edit Card"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (window.confirm("Delete this flashcard?")) {
+                {existingFlashcards.map(fc => {
+                  const isLive = fc.release_status === 'released' || (fc.is_published && fc.release_status !== 'held' && fc.release_status !== 'hold' && fc.release_status !== 'scheduled');
+
+                  return (
+                    <div key={fc.id} className="p-4 rounded-2xl bg-[#15233A] border border-white/5 space-y-2 relative group hover:border-purple-500/30 transition">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-purple-500/20 text-purple-300">
+                            {fc.difficulty || 'Medium'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
+                            isLive
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                          }`}>
+                            {isLive ? 'Released' : 'Scheduled / Held'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const newStatus = isLive ? 'held' : 'released';
                               try {
-                                await dataService.deleteFlashcard(fc.id);
+                                await dataService.updateFlashcard(fc.id, {
+                                  release_status: newStatus,
+                                  is_published: newStatus === 'released',
+                                  released_at: newStatus === 'released' ? new Date().toISOString() : undefined
+                                });
                                 loadData();
-                                setFeedback({ type: 'success', message: 'Flashcard deleted permanently from Supabase.' });
+                                setFeedback({
+                                  type: 'success',
+                                  message: `Flashcard ${newStatus === 'released' ? 'released immediately to students' : 'put on hold'}.`
+                                });
                                 setTimeout(() => setFeedback(null), 3000);
                               } catch (err: any) {
-                                setFeedback({ type: 'error', message: err?.message || 'Failed to delete flashcard.' });
+                                setFeedback({ type: 'error', message: err?.message || 'Failed to update flashcard status.' });
                               }
-                            }
-                          }}
-                          className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
-                          title="Delete Card"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                            }}
+                            className={`px-2.5 py-1 rounded-xl text-xs font-bold transition ${
+                              isLive
+                                ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
+                                : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            {isLive ? 'Hold' : 'Release Now'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingFlashcard(fc);
+                              setEditFcQuestion(fc.question);
+                              setEditFcAnswer(fc.answer);
+                              setEditFcDifficulty(fc.difficulty || 'medium');
+                              const isScheduled = fc.release_status === 'scheduled';
+                              const isHeld = fc.release_status === 'held' || fc.release_status === 'hold';
+                              const live = fc.release_status === 'released' || (fc.is_published && !isHeld && !isScheduled);
+                              setEditFcReleaseAction(live ? 'release' : 'hold');
+                              if (fc.scheduled_release_at) {
+                                try {
+                                  const istStr = new Date(fc.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+                                  const istD = new Date(istStr);
+                                  const yyyy = istD.getFullYear();
+                                  const mm = String(istD.getMonth() + 1).padStart(2, '0');
+                                  const dd = String(istD.getDate()).padStart(2, '0');
+                                  setEditFcScheduleDate(`${yyyy}-${mm}-${dd}`);
+                                  let h = istD.getHours();
+                                  const p = h >= 12 ? 'PM' : 'AM';
+                                  h = h % 12 || 12;
+                                  setEditFcScheduleHour(String(h).padStart(2, '0'));
+                                  setEditFcScheduleMinute(String(Math.floor(istD.getMinutes() / 5) * 5).padStart(2, '0'));
+                                  setEditFcSchedulePeriod(p);
+                                } catch {
+                                  setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
+                                }
+                              } else {
+                                setEditFcScheduleDate(new Date().toISOString().split('T')[0]);
+                              }
+                            }}
+                            className="text-blue-400 hover:text-blue-300 p-1 opacity-70 hover:opacity-100 transition"
+                            title="Edit Card"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (window.confirm("Delete this flashcard?")) {
+                                try {
+                                  await dataService.deleteFlashcard(fc.id);
+                                  loadData();
+                                  setFeedback({ type: 'success', message: 'Flashcard deleted permanently from Supabase.' });
+                                  setTimeout(() => setFeedback(null), 3000);
+                                } catch (err: any) {
+                                  setFeedback({ type: 'error', message: err?.message || 'Failed to delete flashcard.' });
+                                }
+                              }
+                            }}
+                            className="text-rose-400 hover:text-rose-300 p-1 opacity-70 hover:opacity-100 transition"
+                            title="Delete Card"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
+                      <h5 className="text-xs font-bold text-white">Q: {fc.question}</h5>
+                      <p className="text-[11px] text-slate-300">A: {fc.answer}</p>
                     </div>
-                    <h5 className="text-xs font-bold text-white">Q: {fc.question}</h5>
-                    <p className="text-[11px] text-slate-300">A: {fc.answer}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1530,9 +1783,8 @@ export const ResourcePublishingPage: React.FC = () => {
                             <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300">
                               {iq.role_category || 'Full Stack'}
                             </span>
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                              isLive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'
-                            }`}>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${isLive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'
+                              }`}>
                               {isLive ? 'Released' : 'Held / Scheduled'}
                             </span>
                           </div>
@@ -1614,11 +1866,10 @@ export const ResourcePublishingPage: React.FC = () => {
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase font-mono ${
-                            isLive
-                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                          }`}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase font-mono ${isLive
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                            }`}
                         >
                           {isLive ? 'Released' : 'Scheduled / Held'}
                         </span>
@@ -1648,11 +1899,10 @@ export const ResourcePublishingPage: React.FC = () => {
                           });
                           loadData();
                         }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                          isLive
-                            ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
-                            : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20'
-                        }`}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${isLive
+                          ? 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
+                          : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/20'
+                          }`}
                       >
                         {isLive ? 'Hold' : 'Release Now'}
                       </button>
@@ -1663,6 +1913,37 @@ export const ResourcePublishingPage: React.FC = () => {
                           setEditTopicTitle(topic.title);
                           setEditTopicDesc(topic.description || '');
                           setEditTopicUrl(topic.recording_link || topic.recording_url || topic.ppt_url || topic.drive_notes_link || topic.doc_url || '');
+
+                          const isScheduled = topic.release_status === 'scheduled' || topic.release_mode === 'scheduled';
+                          setEditReleaseAction(isScheduled ? 'hold' : 'release');
+                          if (topic.scheduled_release_at) {
+                            try {
+                              const istStr = new Date(topic.scheduled_release_at).toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+                              const istD = new Date(istStr);
+                              const yyyy = istD.getFullYear();
+                              const mm = String(istD.getMonth() + 1).padStart(2, '0');
+                              const dd = String(istD.getDate()).padStart(2, '0');
+                              setEditScheduleDate(`${yyyy}-${mm}-${dd}`);
+                              let h = istD.getHours();
+                              const p = h >= 12 ? 'PM' : 'AM';
+                              h = h % 12 || 12;
+                              setEditScheduleHour(String(h).padStart(2, '0'));
+                              setEditScheduleMinute(String(istD.getMinutes()).padStart(2, '0'));
+                              setEditSchedulePeriod(p);
+                            } catch {
+                              const todayStr = new Date().toISOString().split('T')[0];
+                              setEditScheduleDate(todayStr);
+                              setEditScheduleHour('10');
+                              setEditScheduleMinute('00');
+                              setEditSchedulePeriod('AM');
+                            }
+                          } else {
+                            const todayStr = new Date().toISOString().split('T')[0];
+                            setEditScheduleDate(todayStr);
+                            setEditScheduleHour('10');
+                            setEditScheduleMinute('00');
+                            setEditSchedulePeriod('AM');
+                          }
                         }}
                         className="p-2 rounded-xl bg-white/5 hover:bg-blue-500/20 text-blue-400 border border-white/5 hover:border-blue-500/30 transition"
                         title="Edit Resource"
@@ -1693,7 +1974,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
       {/* Edit Topic Modal */}
       {editingTopic && (
-        <div 
+        <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingTopic(null);
@@ -1738,6 +2019,143 @@ export const ResourcePublishingPage: React.FC = () => {
                 />
               </div>
             </div>
+
+            {/* RELEASE & PUBLISHING AUTOMATION inside Edit Modal */}
+            <div className="p-4 bg-[#15233A] rounded-2xl border border-white/10 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-white uppercase font-mono flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                  RELEASE &amp; PUBLISHING AUTOMATION
+                </span>
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${editingTopic.release_status === 'scheduled'
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  }`}>
+                  Current: {editingTopic.release_status?.toUpperCase() || 'RELEASED'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label
+                  className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editReleaseAction === 'release'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold'
+                    : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                    }`}
+                >
+                  <input
+                    type="radio"
+                    name="edit_release_action"
+                    checked={editReleaseAction === 'release'}
+                    onChange={() => setEditReleaseAction('release')}
+                    className="mt-0.5 w-4 h-4 text-emerald-500 accent-emerald-500"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-white">RELEASE Immediately</div>
+                    <div className="text-[10px] text-[#9BAAC2]">Instantly available to enrolled students</div>
+                  </div>
+                </label>
+
+                <label
+                  className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${editReleaseAction === 'hold'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-bold'
+                    : 'bg-[#0A101D] border-white/5 text-[#9BAAC2]'
+                    }`}
+                >
+                  <input
+                    type="radio"
+                    name="edit_release_action"
+                    checked={editReleaseAction === 'hold'}
+                    onChange={() => setEditReleaseAction('hold')}
+                    className="mt-0.5 w-4 h-4 text-amber-500 accent-amber-500"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-white">HOLD / Scheduled Release</div>
+                    <div className="text-[10px] text-[#9BAAC2]">Hidden until scheduled timestamp arrives</div>
+                  </div>
+                </label>
+              </div>
+
+              {editReleaseAction === 'hold' && (
+                <div className="p-3 bg-[#0A101D] rounded-xl border border-white/10 space-y-3">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-white/5">
+                    <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-amber-400" />
+                      Scheduled Publishing Time
+                    </span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#00A3FF]/20 text-[#00A3FF] border border-[#00A3FF]/40">
+                      Timezone: Asia/Kolkata (IST)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                        Release Date *
+                      </label>
+                      <input
+                        type="date"
+                        value={editScheduleDate}
+                        onChange={(e) => setEditScheduleDate(e.target.value)}
+                        className="w-full bg-[#15233A] border border-[#1F2E47] rounded-xl px-3 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold text-[#9BAAC2] block mb-1">
+                        Release Time (IST) *
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label="Edit Hour"
+                          value={editScheduleHour}
+                          onChange={(e) => setEditScheduleHour(e.target.value)}
+                          className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                        >
+                          {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                            <option key={h} value={h} className="bg-[#11192A]">{h}</option>
+                          ))}
+                        </select>
+                        <span className="text-white font-bold">:</span>
+                        <select
+                          aria-label="Edit Minute"
+                          value={editScheduleMinute}
+                          onChange={(e) => setEditScheduleMinute(e.target.value)}
+                          className="bg-[#15233A] border border-[#1F2E47] rounded-xl px-2 py-2 text-xs text-[#F0F5FF] outline-none focus:border-[#397BFF]"
+                        >
+                          {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                            <option key={m} value={m} className="bg-[#11192A]">{m}</option>
+                          ))}
+                        </select>
+
+                        <div className="flex items-center rounded-xl bg-[#15233A] border border-[#1F2E47] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditSchedulePeriod('AM')}
+                            className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editSchedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                              }`}
+                          >
+                            AM
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditSchedulePeriod('PM')}
+                            className={`px-2 py-1 rounded-lg text-xs font-bold transition ${editSchedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white shadow-sm' : 'text-[#9BAAC2] hover:text-white'
+                              }`}
+                          >
+                            PM
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-[#9BAAC2] font-mono bg-white/5 p-2 rounded-lg">
+                    Will auto-release on: <strong className="text-white">{editScheduleDate} at {editScheduleHour}:{editScheduleMinute} {editSchedulePeriod} (IST)</strong>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end gap-2 pt-2 border-t border-[#1F2E47]">
               <button
                 type="button"
@@ -1750,10 +2168,32 @@ export const ResourcePublishingPage: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   if (!editTopicTitle.trim()) return;
+                  const isReleased = editReleaseAction === 'release';
+                  let scheduledIso: string | undefined = undefined;
+                  if (!isReleased) {
+                    let hour24 = parseInt(editScheduleHour, 10) || 10;
+                    if (editSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+                    if (editSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+                    const hourStr = String(hour24).padStart(2, '0');
+                    const minStr = String(parseInt(editScheduleMinute, 10) || 0).padStart(2, '0');
+                    const scheduledMs = new Date(`${editScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+                    if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      return;
+                    }
+                    scheduledIso = new Date(scheduledMs).toISOString();
+                  }
+
                   const resType = editingTopic.resource_type;
                   const updates: Partial<Topic> = {
                     title: editTopicTitle.trim(),
-                    description: editTopicDesc.trim()
+                    description: editTopicDesc.trim(),
+                    is_published: isReleased,
+                    release_status: isReleased ? 'released' : 'scheduled',
+                    release_mode: isReleased ? 'immediate' : 'scheduled',
+                    scheduled_release_at: scheduledIso,
+                    released_at: isReleased ? (editingTopic.released_at || new Date().toISOString()) : undefined,
+                    published_at: isReleased ? (editingTopic.published_at || new Date().toISOString()) : undefined
                   };
                   if (resType === 'video') {
                     updates.recording_link = editTopicUrl.trim();
@@ -1768,8 +2208,12 @@ export const ResourcePublishingPage: React.FC = () => {
                   await dataService.updateTopic(editingTopic.id, updates);
                   setEditingTopic(null);
                   loadData();
-                  setFeedback({ type: 'success', message: 'Resource updated and synced!' });
-                  setTimeout(() => setFeedback(null), 3000);
+                  setFeedback({
+                    type: 'success',
+                    message: `Resource "${editTopicTitle.trim()}" updated successfully! Mode: ${isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editScheduleDate} at ${editScheduleHour}:${editScheduleMinute} ${editSchedulePeriod} (IST)`
+                      }`
+                  });
+                  setTimeout(() => setFeedback(null), 4000);
                 }}
                 className="px-5 py-2 rounded-xl bg-[#00A8FF] text-white text-xs font-bold hover:bg-[#176BFF]"
               >
@@ -1782,7 +2226,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
       {/* Edit Flashcard Modal */}
       {editingFlashcard && (
-        <div 
+        <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingFlashcard(null);
@@ -1824,15 +2268,132 @@ export const ResourcePublishingPage: React.FC = () => {
                     key={diff}
                     type="button"
                     onClick={() => setEditFcDifficulty(diff)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold uppercase transition ${
-                      editFcDifficulty === diff
-                        ? 'bg-purple-600 text-white shadow-sm'
-                        : 'bg-[#0A101D] border border-white/10 text-slate-400'
-                    }`}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold uppercase transition ${editFcDifficulty === diff
+                      ? 'bg-purple-600 text-white shadow-sm'
+                      : 'bg-[#0A101D] border border-white/10 text-slate-400'
+                      }`}
                   >
                     {diff}
                   </button>
                 ))}
+              </div>
+
+              {/* Release Schedule Selector for Edit Flashcard */}
+              <div className="p-3.5 bg-[#0A101D] rounded-2xl border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-[11px] font-bold text-white uppercase font-mono tracking-wider">
+                      RELEASE &amp; PUBLISHING AUTOMATION
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-[#9BAAC2] border border-white/10">
+                    Mode: {editFcReleaseAction === 'release' ? 'Immediate' : 'Scheduled'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label
+                    className={`p-2.5 rounded-xl border flex items-start gap-2 cursor-pointer transition ${
+                      editFcReleaseAction === 'release'
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                        : 'bg-[#15233A] border-white/10 text-[#9BAAC2]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_fc_release_action"
+                      checked={editFcReleaseAction === 'release'}
+                      onChange={() => setEditFcReleaseAction('release')}
+                      className="mt-0.5 w-3.5 h-3.5 text-emerald-500 accent-emerald-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">RELEASE Now</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Live immediately</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`p-2.5 rounded-xl border flex items-start gap-2 cursor-pointer transition ${
+                      editFcReleaseAction === 'hold'
+                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                        : 'bg-[#15233A] border-white/10 text-[#9BAAC2]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit_fc_release_action"
+                      checked={editFcReleaseAction === 'hold'}
+                      onChange={() => setEditFcReleaseAction('hold')}
+                      className="mt-0.5 w-3.5 h-3.5 text-amber-500 accent-amber-500 cursor-pointer"
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white">HOLD / Schedule</div>
+                      <div className="text-[10px] text-[#9BAAC2]">Release on date</div>
+                    </div>
+                  </label>
+                </div>
+
+                {editFcReleaseAction === 'hold' && (
+                  <div className="p-3 bg-[#15233A] rounded-xl border border-white/10 space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-[#9BAAC2] block mb-1">Release Date *</label>
+                        <input
+                          type="date"
+                          value={editFcScheduleDate}
+                          onChange={(e) => setEditFcScheduleDate(e.target.value)}
+                          className="w-full bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2.5 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-[#9BAAC2] block mb-1">Time (IST) *</label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Edit Flashcard Release Hour"
+                            value={editFcScheduleHour}
+                            onChange={(e) => setEditFcScheduleHour(e.target.value)}
+                            className="bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2 py-1.5 text-xs text-white"
+                          >
+                            {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                              <option key={h} value={h}>{h}</option>
+                            ))}
+                          </select>
+                          <span className="text-white font-bold">:</span>
+                          <select
+                            aria-label="Edit Flashcard Release Minute"
+                            value={editFcScheduleMinute}
+                            onChange={(e) => setEditFcScheduleMinute(e.target.value)}
+                            className="bg-[#0A101D] border border-[#1F2E47] rounded-xl px-2 py-1.5 text-xs text-white"
+                          >
+                            {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map(m => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                          <div className="flex items-center rounded-lg bg-[#0A101D] border border-[#1F2E47] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditFcSchedulePeriod('AM')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${editFcSchedulePeriod === 'AM' ? 'bg-[#00A3FF] text-white' : 'text-[#9BAAC2]'}`}
+                            >
+                              AM
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditFcSchedulePeriod('PM')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${editFcSchedulePeriod === 'PM' ? 'bg-[#00A3FF] text-white' : 'text-[#9BAAC2]'}`}
+                            >
+                              PM
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-[#9BAAC2] font-mono">
+                      Will auto-release: <strong className="text-white">{editFcScheduleDate} at {editFcScheduleHour}:{editFcScheduleMinute} {editFcSchedulePeriod} (IST)</strong>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-[#1F2E47]">
@@ -1847,16 +2408,41 @@ export const ResourcePublishingPage: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   if (!editFcQuestion.trim() || !editFcAnswer.trim()) return;
+                  const isReleased = editFcReleaseAction === 'release';
+                  let scheduledIso: string | undefined = undefined;
+                  if (!isReleased) {
+                    let hour24 = parseInt(editFcScheduleHour, 10) || 10;
+                    if (editFcSchedulePeriod === 'PM' && hour24 < 12) hour24 += 12;
+                    if (editFcSchedulePeriod === 'AM' && hour24 === 12) hour24 = 0;
+                    const hourStr = String(hour24).padStart(2, '0');
+                    const minStr = String(parseInt(editFcScheduleMinute, 10) || 0).padStart(2, '0');
+                    const scheduledMs = new Date(`${editFcScheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
+                    if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
+                      setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+                      return;
+                    }
+                    scheduledIso = new Date(scheduledMs).toISOString();
+                  }
+
                   try {
                     await dataService.updateFlashcard(editingFlashcard.id, {
                       question: editFcQuestion.trim(),
                       answer: editFcAnswer.trim(),
-                      difficulty: editFcDifficulty
+                      difficulty: editFcDifficulty,
+                      is_published: isReleased,
+                      release_status: isReleased ? 'released' : 'scheduled',
+                      scheduled_release_at: scheduledIso,
+                      released_at: isReleased ? (editingFlashcard.released_at || new Date().toISOString()) : undefined
                     });
                     setEditingFlashcard(null);
                     loadData();
-                    setFeedback({ type: 'success', message: 'Flashcard updated permanently in Supabase!' });
-                    setTimeout(() => setFeedback(null), 3000);
+                    setFeedback({
+                      type: 'success',
+                      message: `Flashcard updated successfully! Mode: ${
+                        isReleased ? 'RELEASE Immediately' : `SCHEDULED for ${editFcScheduleDate} at ${editFcScheduleHour}:${editFcScheduleMinute} ${editFcSchedulePeriod} (IST)`
+                      }`
+                    });
+                    setTimeout(() => setFeedback(null), 3500);
                   } catch (err: any) {
                     setFeedback({ type: 'error', message: err?.message || 'Failed to update flashcard in Supabase.' });
                   }
@@ -1872,7 +2458,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
       {/* Edit Interview Question Modal */}
       {editingInterview && (
-        <div 
+        <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingInterview(null);
@@ -1955,7 +2541,7 @@ export const ResourcePublishingPage: React.FC = () => {
 
       {/* Quick Add Module Modal */}
       {showQuickAddModule && (
-        <div 
+        <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md p-3 sm:p-6 flex items-center justify-center overflow-hidden animate-fadeIn"
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowQuickAddModule(false);

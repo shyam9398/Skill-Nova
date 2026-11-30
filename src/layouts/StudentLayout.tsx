@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, MessageSquare, Rocket,
-  Bell, User, Code2, HelpCircle, LogOut, CheckCircle2, ChevronRight,
-  Briefcase, Calendar, Layers, Sparkles, PanelLeftClose, PanelLeftOpen,
-  ChevronLeft
+  User, Code2, HelpCircle, LogOut, ChevronRight,
+  Briefcase, Calendar, PanelLeftClose, PanelLeftOpen
 } from 'lucide-react';
 import { Header } from '../components/common/Header';
 import { useAuth } from '../context/AuthContext';
@@ -39,11 +38,9 @@ export const StudentLayout: React.FC = () => {
     { label: 'Python Code Lab', icon: Code2, path: '/student/python-lab', badge: 'Python 3' },
     { label: 'Discussion Room', icon: MessageSquare, path: '/student/discussion', badge: 'Community' },
     { label: 'Quizzes', icon: HelpCircle, path: '/student/quizzes', badge: 'Drill' },
-    { label: 'Flashcard Decks', icon: Sparkles, path: '/student/flashcards', badge: 'Flip' },
     { label: 'Opportunities', icon: Briefcase, path: '/student/opportunities', badge: 'Careers' },
     { label: 'Saturday Special', icon: Calendar, path: '/student/saturday-special', badge: 'Live' },
     { label: 'Pathfinders', icon: Rocket, path: '/student/pathfinders', badge: 'Blast!' },
-    { label: 'Notifications', icon: Bell, path: '/student/notifications' },
     { label: 'My Profile', icon: User, path: '/student/profile' },
   ];
 

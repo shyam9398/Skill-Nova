@@ -2,25 +2,109 @@ import { supabase, isLiveSupabaseConfigured } from './supabaseClient';
 
 export interface UploadResult {
   success: boolean;
+  bucket?: string;
   path?: string;
   url?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
   error?: string;
 }
 
 /**
  * Storage Service for permanent file persistence in Supabase Storage.
- * Handles learning documents (PPT, PDF, DOCX), course thumbnails, and user avatars.
+ * Handles learning documents (PPT, PDF, DOCX), Saturday Special files, course thumbnails, and user avatars.
  */
 export const storageService = {
+  /**
+   * Generate a fresh signed URL on-demand for a permanently stored private storage object.
+   * Never expires prematurely because DB stores (storage_bucket, storage_path) rather than the token URL.
+   */
+  async getSignedStorageUrl(
+    bucket: string,
+    storagePath: string,
+    expiresInSeconds: number = 3600,
+    downloadFileName?: string
+  ): Promise<string> {
+    if (!bucket || !storagePath) return '';
+    if (!isLiveSupabaseConfigured) return '';
+
+    const options = downloadFileName ? { download: downloadFileName } : undefined;
+    const { data, error } = await supabase.storage
+      .from(bucket)
+      .createSignedUrl(storagePath, expiresInSeconds, options);
+
+    if (error || !data?.signedUrl) {
+      console.warn('[SkillNova Storage] createSignedUrl failed:', error?.message);
+      return '';
+    }
+    return data.signedUrl;
+  },
+
+  /**
+   * Permanently upload a Saturday Special file (PPT, PDF, Notes, DOC/DOCX, Video, Image)
+   * to the dedicated 'saturday-special-materials' bucket.
+   */
+  async uploadSaturdaySpecialFile(file: File, sessionFolder: string = 'sessions'): Promise<UploadResult> {
+    if (!isLiveSupabaseConfigured) {
+      return {
+        success: false,
+        error: 'Supabase Storage is not configured. Connect Supabase to store files permanently.'
+      };
+    }
+
+    try {
+      const sanitizedName = file.name.replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const filePath = `${sessionFolder}/${uniqueSuffix}_${sanitizedName}`;
+
+      const { data, error } = await supabase.storage
+        .from('saturday-special-materials')
+        .upload(filePath, file, {
+          contentType: file.type || 'application/octet-stream',
+          cacheControl: '31536000',
+          upsert: false
+        });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      const signedUrl = await this.getSignedStorageUrl('saturday-special-materials', data.path, 3600);
+
+      return {
+        success: true,
+        bucket: 'saturday-special-materials',
+        path: data.path,
+        url: signedUrl,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size
+      };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Storage upload failed' };
+    }
+  },
+
+  /**
+   * Delete a permanently stored object (used only when an authorized admin deletes a resource).
+   */
+  async deleteStorageObject(bucket: string, storagePath: string): Promise<void> {
+    if (!isLiveSupabaseConfigured || !bucket || !storagePath) return;
+    const { error } = await supabase.storage.from(bucket).remove([storagePath]);
+    if (error) {
+      console.warn('[SkillNova Storage] deleteStorageObject note:', error.message);
+    }
+  },
+
   /**
    * Upload a learning document or video to the private 'course-materials' bucket.
    */
   async uploadLearningResource(file: File, subFolder: string = 'materials'): Promise<UploadResult> {
     if (!isLiveSupabaseConfigured) {
       return {
-        success: true,
-        path: `local/${subFolder}/${file.name}`,
-        url: URL.createObjectURL(file)
+        success: false,
+        error: 'Supabase Storage is not configured. Cannot store persistent files.'
       };
     }
 
@@ -31,7 +115,8 @@ export const storageService = {
       const { data, error } = await supabase.storage
         .from('course-materials')
         .upload(filePath, file, {
-          cacheControl: '3600',
+          contentType: file.type || 'application/octet-stream',
+          cacheControl: '31536000',
           upsert: true
         });
 
@@ -40,17 +125,16 @@ export const storageService = {
         return { success: false, error: error.message };
       }
 
-      // Generate a signed URL valid for 7 days (604800 seconds) for private access
-      const { data: signedData } = await supabase.storage
-        .from('course-materials')
-        .createSignedUrl(data.path, 604800);
-
-      const url = signedData?.signedUrl || '';
+      const url = await this.getSignedStorageUrl('course-materials', data.path, 3600);
 
       return {
         success: true,
+        bucket: 'course-materials',
         path: data.path,
-        url
+        url,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size
       };
     } catch (e: any) {
       console.warn('[SkillNova Storage] uploadLearningResource error:', e);

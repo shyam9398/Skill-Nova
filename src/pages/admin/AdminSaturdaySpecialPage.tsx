@@ -12,15 +12,43 @@ import {
   CheckCircle,
   AlertCircle,
   ExternalLink,
-  Layers,
-  Clock,
   Eye,
   X,
   Link as LinkIcon,
-  BookOpen
+  BookOpen,
+  Upload,
+  File as FileIcon
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
-import type { SaturdaySpecial } from '../../types';
+import { storageService } from '../../services/storageService';
+import type { SaturdaySpecial, SaturdaySpecialResource, SaturdaySpecialResourceType } from '../../types';
+
+interface StagedSaturdayFile {
+  id: string;
+  file?: File;
+  title: string;
+  description: string;
+  resource_type: SaturdaySpecialResourceType;
+  external_url?: string;
+}
+
+function inferSaturdayResourceType(fileName: string, mimeType: string): SaturdaySpecialResourceType {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.ppt') || lower.endsWith('.pptx') || mimeType.includes('presentation')) return 'ppt';
+  if (lower.endsWith('.pdf') || mimeType === 'application/pdf') return 'pdf';
+  if (lower.endsWith('.doc') || lower.endsWith('.docx') || mimeType.includes('wordprocessingml') || mimeType === 'application/msword') return 'doc';
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'notes';
+  if (mimeType.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(lower)) return 'video';
+  if (mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(lower)) return 'image';
+  return 'other';
+}
+
+function formatFileBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export const AdminSaturdaySpecialPage: React.FC = () => {
   const [sessions, setSessions] = useState<SaturdaySpecial[]>([]);
@@ -45,8 +73,11 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
   const [notesUrl, setNotesUrl] = useState('');
   const [docUrl, setDocUrl] = useState('');
   const [additionalResourcesUrl, setAdditionalResourcesUrl] = useState('');
-  const [releaseStatus, setReleaseStatus] = useState<'released' | 'hold'>('released');
+  const [releaseStatus, setReleaseStatus] = useState<'released' | 'hold' | 'scheduled'>('released');
+  const [scheduledReleaseInput, setScheduledReleaseInput] = useState('');
   const [coverImageUrl, setCoverImageUrl] = useState('');
+  const [stagedFiles, setStagedFiles] = useState<StagedSaturdayFile[]>([]);
+  const [existingAttachedResources, setExistingAttachedResources] = useState<SaturdaySpecialResource[]>([]);
 
   const categories = [
     'Agentic AI & LLMs',
@@ -62,12 +93,17 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
 
   useEffect(() => {
     void dataService.syncSaturdaySpecialsFromSupabase();
+    void dataService.syncSaturdaySpecialResourcesFromSupabase();
     const update = () => {
-      setSessions(dataService.getSaturdaySpecials());
+      const nextSessions = dataService.getSaturdaySpecials();
+      setSessions(nextSessions);
+      if (selectedSession) {
+        setExistingAttachedResources(dataService.getSaturdaySpecialResources(selectedSession.id));
+      }
     };
     update();
     return dataService.subscribe(update);
-  }, []);
+  }, [selectedSession?.id]);
 
   // Modal background scroll lock & escape listener (Requirement 1 & 2)
   useEffect(() => {
@@ -103,7 +139,10 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
     setDocUrl('');
     setAdditionalResourcesUrl('');
     setReleaseStatus('released');
+    setScheduledReleaseInput('');
     setCoverImageUrl('');
+    setStagedFiles([]);
+    setExistingAttachedResources([]);
     setSelectedSession(null);
   };
 
@@ -123,9 +162,68 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
     setNotesUrl(session.notes_url || '');
     setDocUrl(session.doc_url || '');
     setAdditionalResourcesUrl(session.additional_resources_url || session.resources_url || session.resourceDocUrl || '');
-    setReleaseStatus(session.release_status === 'hold' || session.is_published === false ? 'hold' : 'released');
+    setReleaseStatus(
+      session.release_status === 'scheduled'
+        ? 'scheduled'
+        : session.release_status === 'hold' || session.release_status === 'held' || session.is_published === false
+          ? 'hold'
+          : 'released'
+    );
+    if (session.scheduled_release_at) {
+      const d = new Date(session.scheduled_release_at);
+      setScheduledReleaseInput(new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+    } else {
+      setScheduledReleaseInput('');
+    }
     setCoverImageUrl(session.cover_image || session.coverImageUrl || '');
+    setStagedFiles([]);
+    setExistingAttachedResources(dataService.getSaturdaySpecialResources(session.id));
     setShowEditModal(true);
+  };
+
+  const handleStageFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const additions: StagedSaturdayFile[] = files.map((file) => ({
+      id: `staged-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      title: file.name.replace(/\.[^.]+$/, ''),
+      description: '',
+      resource_type: inferSaturdayResourceType(file.name, file.type || ''),
+    }));
+    setStagedFiles((prev) => [...prev, ...additions]);
+    e.target.value = '';
+  };
+
+  const persistStagedResources = async (
+    sessionId: string,
+    effectiveReleaseStatus: 'released' | 'hold' | 'scheduled',
+    scheduledIso?: string
+  ) => {
+    for (const item of stagedFiles) {
+      if (item.file) {
+        const uploaded = await storageService.uploadSaturdaySpecialFile(item.file, `session_${sessionId}`);
+        if (!uploaded.success || !uploaded.path) {
+          throw new Error(uploaded.error || `Failed to upload "${item.file.name}" to permanent storage.`);
+        }
+
+        await dataService.addSaturdaySpecialResource({
+          session_id: sessionId,
+          title: item.title.trim() || item.file.name,
+          description: item.description.trim(),
+          resource_type: item.resource_type,
+          file_name: uploaded.fileName || item.file.name,
+          mime_type: uploaded.mimeType || item.file.type,
+          file_size_bytes: uploaded.sizeBytes || item.file.size,
+          storage_bucket: uploaded.bucket || 'saturday-special-materials',
+          storage_path: uploaded.path,
+          release_status: effectiveReleaseStatus,
+          scheduled_release_at: scheduledIso,
+          is_published: effectiveReleaseStatus === 'released',
+        });
+      }
+    }
   };
 
   const openViewModal = (session: SaturdaySpecial) => {
@@ -145,10 +243,24 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
       return;
     }
 
+    if (releaseStatus === 'scheduled') {
+      if (!scheduledReleaseInput) {
+        setNotification({ type: 'error', message: 'Please choose a scheduled release date and time.' });
+        return;
+      }
+      if (new Date(scheduledReleaseInput).getTime() <= Date.now()) {
+        setNotification({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
+      const scheduledIso = releaseStatus === 'scheduled' && scheduledReleaseInput
+        ? new Date(scheduledReleaseInput).toISOString()
+        : undefined;
       const isPublished = releaseStatus === 'released';
-      await dataService.addSaturdaySpecial({
+      const created = await dataService.addSaturdaySpecial({
         title: title.trim(),
         category,
         description: description.trim(),
@@ -162,13 +274,19 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
         additional_resources_url: additionalResourcesUrl.trim(),
         cover_image: coverImageUrl.trim() || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80',
         release_status: releaseStatus,
+        scheduled_release_at: scheduledIso,
         is_published: isPublished,
         is_upcoming: isPublished
       });
 
+      await persistStagedResources(created.id, releaseStatus, scheduledIso);
+
       setShowAddModal(false);
       resetForm();
-      setNotification({ type: 'success', message: `Saturday Special session "${title.trim()}" published successfully to Supabase!` });
+      setNotification({
+        type: 'success',
+        message: `Saturday Special session "${title.trim()}" & attached materials saved permanently to Supabase!`
+      });
       setTimeout(() => setNotification(null), 4000);
     } catch (err: any) {
       setNotification({ type: 'error', message: err.message || 'Failed to save session to Supabase.' });
@@ -185,9 +303,22 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
       setNotification({ type: 'error', message: 'Session Title and Description are required.' });
       return;
     }
+    if (releaseStatus === 'scheduled') {
+      if (!scheduledReleaseInput) {
+        setNotification({ type: 'error', message: 'Please choose a scheduled release date and time.' });
+        return;
+      }
+      if (new Date(scheduledReleaseInput).getTime() <= Date.now()) {
+        setNotification({ type: 'error', message: 'Scheduled release must be set to a future date and time.' });
+        return;
+      }
+    }
 
     setIsSubmitting(true);
     try {
+      const scheduledIso = releaseStatus === 'scheduled' && scheduledReleaseInput
+        ? new Date(scheduledReleaseInput).toISOString()
+        : undefined;
       const isPublished = releaseStatus === 'released';
       await dataService.updateSaturdaySpecial(selectedSession.id, {
         title: title.trim(),
@@ -203,13 +334,16 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
         additional_resources_url: additionalResourcesUrl.trim(),
         cover_image: coverImageUrl.trim() || selectedSession.cover_image,
         release_status: releaseStatus,
+        scheduled_release_at: scheduledIso,
         is_published: isPublished,
         is_upcoming: isPublished
       });
 
+      await persistStagedResources(selectedSession.id, releaseStatus, scheduledIso);
+
       setShowEditModal(false);
       resetForm();
-      setNotification({ type: 'success', message: `Saturday Special session updated successfully in Supabase!` });
+      setNotification({ type: 'success', message: `Saturday Special session & materials updated permanently in Supabase!` });
       setTimeout(() => setNotification(null), 4000);
     } catch (err: any) {
       setNotification({ type: 'error', message: err.message || 'Failed to update session.' });
@@ -569,10 +703,140 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Release vs Hold Status */}
-              <div>
-                <label className="font-bold text-slate-800 dark:text-[#F0F5FF] block mb-2">Publishing Status</label>
-                <div className="grid grid-cols-2 gap-3">
+              {/* Permanent File Upload Section (PPT, PDF, Notes, DOC/DOCX, Videos, Images) */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0A101D] border border-slate-200 dark:border-[#1F2E47] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono font-bold text-[#176BFF] dark:text-[#00A3FF] uppercase text-[11px] block">
+                      Upload Permanent Session Files (Supabase Storage)
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2]">
+                      Supports PPT/PPTX, PDF, Notes (.txt/.md), DOC/DOCX, Videos (.mp4/.webm), and Images
+                    </span>
+                  </div>
+                  <label className="px-3 py-1.5 rounded-xl bg-[#176BFF] hover:bg-[#1358d4] text-white font-bold text-[11px] cursor-pointer inline-flex items-center gap-1.5 shadow-xs transition">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Attach Files</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".ppt,.pptx,.pdf,.doc,.docx,.txt,.md,.mp4,.webm,.mov,.png,.jpg,.jpeg,.webp"
+                      onChange={handleStageFiles}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {stagedFiles.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    {stagedFiles.map((item) => (
+                      <div key={item.id} className="p-2.5 rounded-xl bg-white dark:bg-[#15233A] border border-slate-200 dark:border-white/10 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileIcon className="w-3.5 h-3.5 text-[#00A3FF] shrink-0" />
+                            <span className="font-mono text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                              {item.file?.name}
+                            </span>
+                            <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2] shrink-0">
+                              {formatFileBytes(item.file?.size)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <select
+                              value={item.resource_type}
+                              onChange={(e) => {
+                                const val = e.target.value as SaturdaySpecialResourceType;
+                                setStagedFiles((prev) => prev.map((f) => (f.id === item.id ? { ...f, resource_type: val } : f)));
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-[#0E1626] border border-slate-300 dark:border-white/10 text-[10px] font-bold uppercase text-slate-800 dark:text-white"
+                            >
+                              <option value="ppt">PPT</option>
+                              <option value="pdf">PDF</option>
+                              <option value="doc">DOC/DOCX</option>
+                              <option value="notes">Notes</option>
+                              <option value="video">Video</option>
+                              <option value="image">Image</option>
+                              <option value="other">Other</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setStagedFiles((prev) => prev.filter((f) => f.id !== item.id))}
+                              className="text-rose-500 hover:text-rose-600 p-1"
+                              title="Remove file"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Material Title"
+                            value={item.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setStagedFiles((prev) => prev.map((f) => (f.id === item.id ? { ...f, title: val } : f)));
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0E1626] border border-slate-200 dark:border-white/10 text-[11px] text-slate-900 dark:text-white outline-none"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Short description (optional)"
+                            value={item.description}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setStagedFiles((prev) => prev.map((f) => (f.id === item.id ? { ...f, description: val } : f)));
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0E1626] border border-slate-200 dark:border-white/10 text-[11px] text-slate-900 dark:text-white outline-none"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {showEditModal && existingAttachedResources.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                    <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-[#9BAAC2] block">
+                      Permanently Saved Materials ({existingAttachedResources.length})
+                    </span>
+                    {existingAttachedResources.map((res) => (
+                      <div key={res.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#15233A] border border-slate-200 dark:border-white/10">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-[#00A3FF]/20 text-[#176BFF] dark:text-[#00E5FF] font-mono font-bold text-[10px] uppercase shrink-0">
+                            {res.resource_type}
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">{res.title}</span>
+                          {res.file_name && (
+                            <span className="text-[10px] text-slate-500 dark:text-[#9BAAC2] truncate">({res.file_name})</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm(`Delete permanent resource "${res.title}"?`)) return;
+                            await dataService.deleteSaturdaySpecialResource(res.id);
+                          }}
+                          className="text-rose-500 hover:text-rose-600 p-1 shrink-0"
+                          title="Delete permanently"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Release, Schedule or Hold Status */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <label className="text-xs font-bold text-slate-800 dark:text-white uppercase font-mono tracking-wider block">
+                    RELEASE &amp; PUBLISHING AUTOMATION
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setReleaseStatus('released')}
@@ -583,9 +847,24 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
                     }`}
                   >
                     <div className="font-bold flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500" /> Release Immediately
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" /> Release Now
                     </div>
-                    <p className="text-[10px] mt-1 text-slate-500 dark:text-slate-400">Available to all students in their portal now.</p>
+                    <p className="text-[10px] mt-1 text-slate-500 dark:text-slate-400">Visible to students immediately & notifies cohort.</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setReleaseStatus('scheduled')}
+                    className={`p-3 rounded-xl border text-left transition ${
+                      releaseStatus === 'scheduled'
+                        ? 'bg-sky-50 dark:bg-[#00A3FF]/15 border-sky-300 dark:border-[#00A3FF]/40 text-[#176BFF] dark:text-[#00E5FF]'
+                        : 'bg-slate-100 dark:bg-[#15233A] border-slate-200 dark:border-[#1F2E47] text-slate-600 dark:text-[#9BAAC2]'
+                    }`}
+                  >
+                    <div className="font-bold flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#00A3FF]" /> Schedule Release
+                    </div>
+                    <p className="text-[10px] mt-1 text-slate-500 dark:text-slate-400">Auto-releases & notifies at selected time.</p>
                   </button>
 
                   <button
@@ -600,9 +879,24 @@ export const AdminSaturdaySpecialPage: React.FC = () => {
                     <div className="font-bold flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-amber-500" /> Hold / Draft
                     </div>
-                    <p className="text-[10px] mt-1 text-slate-500 dark:text-slate-400">Saved to Supabase but hidden until released.</p>
+                    <p className="text-[10px] mt-1 text-slate-500 dark:text-slate-400">Saved permanently but hidden until released.</p>
                   </button>
                 </div>
+
+                {releaseStatus === 'scheduled' && (
+                  <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-[#0E1626] border border-sky-200 dark:border-[#00A3FF]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#176BFF] dark:text-[#00E5FF]">
+                      Scheduled Release Date &amp; Time (Local to UTC):
+                    </span>
+                    <input
+                      type="datetime-local"
+                      value={scheduledReleaseInput}
+                      onChange={(e) => setScheduledReleaseInput(e.target.value)}
+                      required
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#15233A] border border-slate-300 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-[#00A3FF]"
+                    />
+                  </div>
+                )}
               </div>
             </form>
 

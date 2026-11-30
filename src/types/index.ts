@@ -238,9 +238,13 @@ export interface Topic {
 
   release_status?: "draft" | "held" | "scheduled" | "released" | "archived";
 
+  release_mode?: "immediate" | "scheduled";
+
   scheduled_release_at?: string;
 
   released_at?: string;
+
+  published_at?: string;
 
   released_by?: string;
 
@@ -351,6 +355,7 @@ export interface Flashcard {
   is_published?: boolean;
   release_status?: 'released' | 'held' | 'hold' | 'scheduled';
   scheduled_release_at?: string;
+  released_at?: string;
   order_index?: number;
   set_title?: string;
   created_at?: string;
@@ -362,6 +367,10 @@ export interface QuizQuestionItem {
   quiz_id?: string;
 
   question: string;
+
+  code_snippet?: string;
+
+  code_language?: string;
 
   options: ({ key: string; text: string } | string)[];
 
@@ -420,6 +429,10 @@ export interface QuizQuestion {
   topic_title?: string;
 
   question: string;
+
+  code_snippet?: string;
+
+  code_language?: string;
 
   options: string[] | { key: string; text: string }[];
 
@@ -639,9 +652,40 @@ export interface SaturdaySpecial {
   is_published?: boolean;
   release_status?: 'released' | 'held' | 'hold' | 'scheduled';
   scheduled_release_at?: string;
+  released_at?: string;
   attendees_count: number;
   zoom_join_url?: string;
   created_at?: string;
+  resources?: SaturdaySpecialResource[];
+}
+
+export type SaturdaySpecialResourceType =
+  | 'ppt'
+  | 'pdf'
+  | 'notes'
+  | 'doc'
+  | 'video'
+  | 'image'
+  | 'other';
+
+export interface SaturdaySpecialResource {
+  id: string;
+  session_id: string;
+  title: string;
+  description?: string;
+  resource_type: SaturdaySpecialResourceType;
+  file_name?: string;
+  mime_type?: string;
+  file_size_bytes?: number;
+  storage_bucket?: string;
+  storage_path?: string;
+  external_url?: string;
+  release_status?: 'released' | 'hold' | 'scheduled';
+  scheduled_release_at?: string;
+  is_published?: boolean;
+  uploaded_by?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Opportunity {
@@ -784,11 +828,17 @@ export interface Notification {
 
   message: string;
 
-  type: "resource" | "quiz" | "saturday" | "opportunity" | "system";
+  type: "resource" | "quiz" | "saturday" | "saturday_special" | "opportunity" | "system" | "discussion" | "mentor";
 
   link: string;
 
   read: boolean;
+
+  dedupe_key?: string;
+
+  post_id?: string;
+
+  actor_id?: string;
 
   created_at: string;
 }

@@ -40,7 +40,13 @@ export const StudentPracticePage: React.FC = () => {
   }, []);
 
   const selectedCourse = enrolledCourses.find(c => c.id === selectedCourseId) || enrolledCourses[0];
-  const flashcards = dataService.getFlashcards(selectedCourse?.id).filter((fc) => fc.is_published !== false);
+  const flashcards = dataService.getFlashcards(selectedCourse?.id).filter((fc) => {
+    if (fc.is_published === false) return false;
+    if (fc.release_status === 'scheduled' || fc.release_status === 'held' || fc.release_status === 'hold') {
+      return false;
+    }
+    return true;
+  });
   const flashcardsLoadState = dataService.getFlashcardsLoadState();
   const quizQuestions = dataService.getQuizQuestions(selectedCourse?.id);
   const attempts = dataService.getQuizAttempts(user?.id);

@@ -41,7 +41,10 @@ import type {
   Project,
   ProjectStatus,
   StudentSavedCode,
+  SaturdaySpecialResource,
 } from "../types";
+import { detectCodeLanguage, looksLikeCodeBlock, normalizeCodeLanguage } from "../utils/quizCodeUtils";
+import { storageService } from "./storageService";
 
 import {
   INITIAL_BLUEPRINTS,
@@ -1208,6 +1211,8 @@ class DataService {
 
   private saturdaySpecial: SaturdaySpecial[] = [];
 
+  private saturdaySpecialResources: SaturdaySpecialResource[] = [];
+
   private opportunities: Opportunity[] = [];
 
   private blueprints: CareerBlueprint[] = [];
@@ -1276,6 +1281,24 @@ class DataService {
 
   private initialSyncDone = !isLiveSupabaseConfigured;
 
+  private suppressNotifications = false;
+
+  private exactReleaseTimer: any = null;
+
+  private releaseRpcInFlight: Promise<void> | null = null;
+
+  private syncLocks = new Map<string, Promise<void>>();
+
+  private syncDebounceTimers = new Map<string, any>();
+
+  private realtimeChannel: any = null;
+
+  private realtimeReconnectTimer: any = null;
+
+  private likeInFlight = new Set<string>();
+
+  private replyInFlight = new Set<string>();
+
   private isValidUuid(id?: string | null): id is string {
     return (
       typeof id === "string" &&
@@ -1283,20 +1306,75 @@ class DataService {
     );
   }
 
+  private resolveAuthorMeta(
+    authorId?: string | null,
+    profileData?: { full_name?: string; avatar_url?: string } | null,
+    fallbackName = "Community Member",
+    fallbackRole: "student" | "admin" | "sub_admin" = "student",
+  ): {
+    name: string;
+    role: "student" | "admin" | "sub_admin";
+    avatar?: string;
+    batch: string;
+    email: string;
+  } {
+    const matched =
+      (authorId && this.users.find((u) => u.id === authorId)) ||
+      (authorId && this.currentUser?.id === authorId ? this.currentUser : undefined);
+
+    const roleRaw = matched?.role || fallbackRole;
+    const role: "student" | "admin" | "sub_admin" =
+      roleRaw === "admin" || roleRaw === "sub_admin" ? roleRaw : "student";
+
+    return {
+      name: profileData?.full_name || matched?.full_name || fallbackName,
+      role,
+      avatar: profileData?.avatar_url || matched?.avatar_url,
+      batch:
+        matched?.year_of_study ||
+        (role === "admin" ? "Faculty Admin" : role === "sub_admin" ? "Mentor" : "Batch 2027"),
+      email: matched?.email || "",
+    };
+  }
+
+  private runWithSyncLock(key: string, task: () => Promise<void>): Promise<void> {
+    const existing = this.syncLocks.get(key);
+    if (existing) return existing;
+    const promise = task().finally(() => {
+      this.syncLocks.delete(key);
+    });
+    this.syncLocks.set(key, promise);
+    return promise;
+  }
+
+  private scheduleDebouncedSync(key: string, task: () => Promise<void>, delayMs = 150) {
+    const prevTimer = this.syncDebounceTimers.get(key);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+      this.syncDebounceTimers.delete(key);
+      void task();
+    }, delayMs);
+    this.syncDebounceTimers.set(key, timer);
+  }
+
   constructor() {
     this.loadFromStorage();
 
     this.initSupabaseSync();
 
-    this.checkScheduledReleases();
+    this.scheduleNextReleaseCheck();
 
-    this.checkQuizSchedules();
-
+    // Lightweight 60s safety check in case pg_cron/timer window was crossed while tab slept
     this.releaseCheckInterval = setInterval(() => {
       this.checkScheduledReleases();
+    }, 60000);
 
-      this.checkQuizSchedules();
-    }, 30000);
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", () => {
+        void this.triggerDueServerReleases();
+        void this.syncAllFromSupabase(true);
+      });
+    }
   }
 
   private loadFromStorage() {
@@ -1388,6 +1466,11 @@ class DataService {
         "light";
 
       this.saturdaySpecial = getOrInit<SaturdaySpecial[]>("saturdaySpecial", []);
+
+      this.saturdaySpecialResources = getOrInit<SaturdaySpecialResource[]>(
+        "saturdaySpecialResources",
+        [],
+      );
 
       this.opportunities = getOrInit<Opportunity[]>("opportunities", []);
 
@@ -1485,7 +1568,9 @@ class DataService {
     try {
       localStorage.setItem(`skillnova_${key}`, JSON.stringify(data));
 
-      this.notifyListeners();
+      if (!this.suppressNotifications) {
+        this.notifyListeners();
+      }
     } catch (e) {
       console.warn("LocalStorage save failed:", e);
     }
@@ -1504,7 +1589,9 @@ class DataService {
   }
 
   public notifySubscribers() {
-    this.notifyListeners();
+    if (!this.suppressNotifications) {
+      this.notifyListeners();
+    }
   }
 
   // --- Real-time Supabase Synchronization Engine ---
@@ -1580,6 +1667,7 @@ class DataService {
     }
 
     this.syncInFlight = (async () => {
+      this.suppressNotifications = true;
       try {
         await Promise.allSettled([
           this.syncUsersFromSupabase(),
@@ -1600,6 +1688,7 @@ class DataService {
           this.syncStudentActivitiesFromSupabase(),
           this.syncOpportunitiesFromSupabase(),
           this.syncSaturdaySpecialsFromSupabase(),
+          this.syncSaturdaySpecialResourcesFromSupabase(),
           this.syncNotificationsFromSupabase(),
           this.syncDiscussionsFromSupabase(),
           this.syncDiscussionRepliesFromSupabase(),
@@ -1612,194 +1701,132 @@ class DataService {
           this.syncAuditLogsFromSupabase(),
         ]);
 
-        this.initialSyncDone = true;
-        this.notifySubscribers();
+        // Reconcile replies/posts/resources after both users and threads settle
+        this.reconcileDiscussionCountsAndAuthors();
+        this.checkScheduledReleases();
       } catch (err) {
         console.warn("[SkillNova Supabase] syncAllFromSupabase error:", err);
       } finally {
+        this.suppressNotifications = false;
         this.initialSyncDone = true;
         this.syncInFlight = null;
+        this.scheduleNextReleaseCheck();
+        this.notifyListeners();
       }
     })();
 
     return this.syncInFlight;
   }
 
+  private reconcileDiscussionCountsAndAuthors() {
+    const replyCounts = new Map<string, number>();
+    this.discussionReplies = this.discussionReplies.map((r) => {
+      replyCounts.set(r.post_id, (replyCounts.get(r.post_id) || 0) + 1);
+      const meta = this.resolveAuthorMeta(r.author_id, null, r.author_name, r.author_role);
+      return {
+        ...r,
+        author_name: meta.name,
+        author_role: meta.role,
+        author_avatar: r.author_avatar || meta.avatar,
+      };
+    });
+
+    this.discussions = this.discussions.map((d) => {
+      const meta = this.resolveAuthorMeta(d.author_id, null, d.author_name, d.author_role);
+      const countFromReplies = replyCounts.get(d.id);
+      return {
+        ...d,
+        author_name: meta.name,
+        author_role: meta.role,
+        author_avatar: d.author_avatar || meta.avatar,
+        author_batch: d.author_batch || meta.batch,
+        replies_count: countFromReplies !== undefined ? countFromReplies : d.replies_count || 0,
+      };
+    });
+  }
+
+  private setupRealtimeChannel() {
+    if (!isLiveSupabaseConfigured) return;
+
+    if (this.realtimeChannel) {
+      try {
+        void supabase.removeChannel(this.realtimeChannel);
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.realtimeChannel = null;
+    }
+
+    const onSync = (key: string, fn: () => Promise<void>) => () => {
+      this.scheduleDebouncedSync(key, fn, 150);
+    };
+
+    this.realtimeChannel = supabase
+      .channel("skillnova_data_sync")
+      .on("postgres_changes", { event: "*", schema: "public", table: "courses" }, onSync("courses", () => this.syncCoursesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "modules" }, onSync("modules", () => this.syncModulesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "sub_modules" }, onSync("sub_modules", () => this.syncSubModulesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "presentations" }, onSync("presentations", () => this.syncPresentationsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "presentation_slide_allocations" }, onSync("slide_allocs", () => this.syncSlideAllocationsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "topics" }, onSync("topics", () => this.syncTopicsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "homepage_settings" }, onSync("homepage", () => this.syncHomepageFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "homepage_courses" }, onSync("homepage_courses", () => this.syncHomepageCoursesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "projects" }, onSync("projects", () => this.syncProjectsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "student_access_requests" }, onSync("access_requests", () => this.syncAccessRequestsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "quizzes" }, onSync("quizzes", () => this.syncQuizzesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "quiz_questions" }, onSync("quizzes", () => this.syncQuizzesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "quiz_attempts" }, onSync("quiz_attempts", () => this.syncQuizAttemptsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "pdf_page_allocations" }, onSync("pdf_allocs", () => this.syncPdfAllocationsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "student_progress" }, onSync("progress", () => this.syncRoadmapProgressFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "student_activities" }, onSync("activities", () => this.syncStudentActivitiesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "opportunities" }, onSync("opportunities", () => this.syncOpportunitiesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "saturday_special" }, onSync("saturday_special", () => this.syncSaturdaySpecialsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "saturday_special_resources" }, onSync("saturday_special_resources", () => this.syncSaturdaySpecialResourcesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, onSync("notifications", () => this.syncNotificationsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "discussion_posts" }, onSync("discussions", () => this.syncDiscussionsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "discussion_replies" }, onSync("discussion_replies", async () => {
+        await this.syncDiscussionRepliesFromSupabase();
+        await this.syncDiscussionsFromSupabase();
+      }))
+      .on("postgres_changes", { event: "*", schema: "public", table: "discussion_likes" }, onSync("discussion_likes", () => this.syncDiscussionsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "mentor_requests" }, onSync("mentor_requests", async () => {
+        await this.syncMentorRequestsFromSupabase();
+        await this.syncMentorRequestRepliesFromSupabase();
+      }))
+      .on("postgres_changes", { event: "*", schema: "public", table: "mentor_request_replies" }, onSync("mentor_replies", () => this.syncMentorRequestRepliesFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "practical_submissions" }, onSync("practicals", () => this.syncPracticalSubmissionsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "flashcards" }, onSync("flashcards", () => this.syncFlashcardsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "interview_questions" }, onSync("interviews", () => this.syncInterviewQuestionsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "announcements" }, onSync("notifications", () => this.syncNotificationsFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, onSync("users", () => this.syncUsersFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "students" }, onSync("users", () => this.syncUsersFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "sub_admins" }, onSync("users", () => this.syncUsersFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "course_enrollments" }, onSync("users", () => this.syncUsersFromSupabase()))
+      .on("postgres_changes", { event: "*", schema: "public", table: "audit_logs" }, onSync("audit_logs", () => this.syncAuditLogsFromSupabase()))
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          console.log("[SkillNova Realtime] Connected to live Supabase updates");
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          console.warn("[SkillNova Realtime] Connection interrupted:", status, "— scheduling reconnect");
+          if (this.realtimeReconnectTimer) clearTimeout(this.realtimeReconnectTimer);
+          this.realtimeReconnectTimer = setTimeout(() => {
+            this.setupRealtimeChannel();
+            void this.triggerDueServerReleases();
+            void this.syncAllFromSupabase(true);
+          }, 4000);
+        }
+      });
+  }
+
   private async initSupabaseSync() {
     if (!isLiveSupabaseConfigured) return;
 
     try {
+      await this.triggerDueServerReleases();
       await this.syncAllFromSupabase();
-
-      // Set up real-time listener channel
-      supabase
-        .channel("skillnova_data_sync")
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "courses" },
-          () => this.syncCoursesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "modules" },
-          () => this.syncModulesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "sub_modules" },
-          () => this.syncSubModulesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "presentations" },
-          () => this.syncPresentationsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "presentation_slide_allocations",
-          },
-          () => this.syncSlideAllocationsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "topics" },
-          () => this.syncTopicsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "homepage_settings" },
-          () => this.syncHomepageFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "homepage_courses" },
-          () => this.syncHomepageCoursesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "projects" },
-          () => this.syncProjectsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "student_access_requests" },
-          () => this.syncAccessRequestsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "quizzes" },
-          () => this.syncQuizzesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "quiz_attempts" },
-          () => this.syncQuizAttemptsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "pdf_page_allocations" },
-          () => this.syncPdfAllocationsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "student_progress" },
-          () => this.syncRoadmapProgressFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "student_activities" },
-          () => this.syncStudentActivitiesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "opportunities" },
-          () => this.syncOpportunitiesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "saturday_special" },
-          () => this.syncSaturdaySpecialsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "notifications" },
-          () => this.syncNotificationsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "discussion_posts" },
-          () => this.syncDiscussionsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "discussion_replies" },
-          () => this.syncDiscussionRepliesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "mentor_requests" },
-          () => this.syncMentorRequestsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "mentor_request_replies" },
-          () => this.syncMentorRequestRepliesFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "practical_submissions" },
-          () => this.syncPracticalSubmissionsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "flashcards" },
-          () => this.syncFlashcardsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "interview_questions" },
-          () => this.syncInterviewQuestionsFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "profiles" },
-          () => this.syncUsersFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "students" },
-          () => this.syncUsersFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "sub_admins" },
-          () => this.syncUsersFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "course_enrollments" },
-          () => this.syncUsersFromSupabase(),
-        )
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "audit_logs" },
-          () => this.syncAuditLogsFromSupabase(),
-        )
-        .subscribe((status) => {
-          if (status === "SUBSCRIBED") {
-            console.log(
-              "[SkillNova Realtime] Connected to live Supabase updates",
-            );
-          }
-        });
+      this.setupRealtimeChannel();
     } catch (e) {
-      console.warn(
-        "[SkillNova Supabase] Initial sync fallback to local storage:",
-        e,
-      );
+      console.warn("[SkillNova Supabase] Initial sync fallback to local storage:", e);
     }
   }
 
@@ -2105,8 +2132,10 @@ class DataService {
             doc_page_range: t.doc_page_range,
             is_published: t.is_published !== false,
             release_status: t.release_status || "released",
+            release_mode: t.release_mode || (t.release_status === "scheduled" ? "scheduled" : "immediate"),
             scheduled_release_at: t.scheduled_release_at,
             released_at: t.released_at,
+            published_at: t.published_at || t.released_at,
             released_by: t.released_by || "Administrator",
             has_recording: Boolean(t.recording_link),
             has_notes: Boolean(t.drive_notes_link || t.pdf_url),
@@ -2263,6 +2292,10 @@ class DataService {
                 quiz_id: qq.quiz_id,
 
                 question: qq.question,
+
+                code_snippet: qq.code_snippet || undefined,
+
+                code_language: qq.code_language || undefined,
 
                 options: Array.isArray(qq.options)
                   ? qq.options
@@ -2586,302 +2619,342 @@ class DataService {
     }
   }
 
-  public async syncSaturdaySpecialsFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
+  public syncSaturdaySpecialsFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
 
-    try {
-      const { data, error } = await supabase
-        .from("saturday_special")
-        .select("*")
-        .order("session_date", { ascending: true });
+    return this.runWithSyncLock("saturdaySpecial", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("saturday_special")
+          .select("*")
+          .order("session_date", { ascending: false });
 
-      if (!error && Array.isArray(data)) {
-        this.saturdaySpecial = data.map((s: any) => ({
-          id: s.id,
+        if (!error && Array.isArray(data)) {
+          this.saturdaySpecial = data.map((s: any) => ({
+            id: s.id,
+            title: s.title,
+            category: s.category || "Generative AI",
+            description: s.description || "",
+            speaker: s.speaker || "Industry Specialist",
+            speaker_role: s.speaker_role || "Staff Engineer",
+            session_date: s.session_date || new Date().toISOString(),
+            date: s.session_date
+              ? new Date(s.session_date).toLocaleString("en-IN", {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })
+              : "Saturday",
+            cover_image:
+              s.cover_image ||
+              "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800",
+            recording_url: s.recording_url || "",
+            slides_url: s.slides_url || "",
+            ppt_url: s.ppt_url || s.slides_url || "",
+            notes_url: s.notes_url || "",
+            doc_url: s.doc_url || "",
+            resources_url: s.resources_url || "",
+            zoom_join_url: s.recording_url || "",
+            release_status: s.release_status || (s.is_published === false ? "hold" : "released"),
+            scheduled_release_at: s.scheduled_release_at || undefined,
+            is_published: s.is_published ?? (s.release_status !== "hold" && s.release_status !== "scheduled"),
+            is_upcoming: s.is_upcoming ?? true,
+            attendees_count: 150,
+            created_at: s.created_at,
+          }));
 
-          title: s.title,
-
-          category: s.category || "Generative AI",
-
-          description: s.description || "",
-
-          speaker: s.speaker || "Industry Specialist",
-
-          speaker_role: s.speaker_role || "Staff Engineer",
-
-          session_date: s.session_date
-            ? new Date(s.session_date).toLocaleString("en-IN", {
-              dateStyle: "medium",
-              timeStyle: "short",
-            })
-            : "Saturday",
-
-          cover_image:
-            s.cover_image ||
-            "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800",
-
-          recording_url: s.recording_url || "",
-
-          slides_url: s.slides_url || "",
-
-          resources_url: s.resources_url || "",
-
-          zoom_join_url: s.recording_url || "",
-
-          is_upcoming: s.is_upcoming ?? true,
-
-          attendees_count: 150,
-        }));
-
-        this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
-
-        this.notifySubscribers();
+          this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
+          this.notifySubscribers();
+          this.scheduleNextReleaseCheck();
+        }
+      } catch (e) {
+        console.warn("Sync saturday specials error:", e);
       }
-    } catch (e) {
-      console.warn("Sync saturday specials error:", e);
-    }
+    });
   }
 
-  public async syncNotificationsFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase
-        .from("notifications")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (!error && Array.isArray(data)) {
-        this.notifications = data.map((n: any) => ({
-          id: n.id,
-
-          user_id: n.user_id,
-
-          title: n.title,
-
-          message: n.message,
-
-          type: n.type || "system",
-
-          link: n.link || "",
-
-          read: n.read ?? false,
-          is_read: n.read ?? false,
-
-          created_at: n.created_at || new Date().toISOString(),
-        }));
-
-        this.saveToStorage("notifications", this.notifications);
-
-        this.notifySubscribers();
-      }
-    } catch (e) {
-      console.warn("Sync notifications error:", e);
-    }
-  }
-
-  public async syncDiscussionsFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase
-        .from("discussion_posts")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (!error && Array.isArray(data)) {
-        this.discussions = data.map((d: any) => ({
-          id: d.id,
-
-          author_id: d.author_id,
-
-          author_name: d.author_name || "Community Member",
-
-          author_role: d.author_role || "student",
-
-          author_avatar: d.author_avatar,
-
-          author_batch: d.author_batch || "Batch 2027",
-
-          course_id: d.course_id,
-
-          sub_module_id: d.sub_module_id,
-
-          title: d.title,
-
-          content: d.content,
-
-          category: d.category || "general",
-
-          tags: Array.isArray(d.tags) ? d.tags : [],
-
-          likes_count: Number(d.likes_count) || 0,
-
-          liked_by_user_ids: Array.isArray(d.liked_by_user_ids)
-            ? d.liked_by_user_ids
-            : [],
-
-          replies_count: Number(d.replies_count) || 0,
-
-          created_at: d.created_at || new Date().toISOString(),
-        }));
-
-        this.saveToStorage("discussions", this.discussions);
-
-        this.notifySubscribers();
-      }
-    } catch (e) {
-      console.warn("Sync discussions error:", e);
-    }
-  }
-
-  public async syncDiscussionRepliesFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase
-        .from("discussion_replies")
-        .select("*")
-        .order("created_at", { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        this.discussionReplies = data.map((r: any) => ({
-          id: r.id,
-
-          post_id: r.post_id,
-
-          author_id: r.author_id,
-
-          author_name: r.author_name || "Member",
-
-          author_role: r.author_role || "student",
-
-          author_avatar: r.author_avatar,
-
-          content: r.content,
-
-          likes_count: Number(r.likes_count) || 0,
-
-          liked_by_user_ids: Array.isArray(r.liked_by_user_ids)
-            ? r.liked_by_user_ids
-            : [],
-
-          created_at: r.created_at || new Date().toISOString(),
-        }));
-
-        this.saveToStorage("discussionReplies", this.discussionReplies);
-
-        this.notifySubscribers();
-      }
-    } catch (e) {
-      console.warn("Sync discussion replies error:", e);
-    }
-  }
-
-  public async syncMentorRequestsFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase
-        .from("mentor_requests")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (!error && Array.isArray(data)) {
-        this.mentorRequests = data.map((m: any) => ({
-          id: m.id,
-
-          student_id: m.student_id,
-
-          student_name: m.student_name || "Student",
-
-          student_email: m.student_email || "",
-
-          course_id: m.course_id,
-
-          course_title: m.course_title || "Course Doubt",
-
-          topic_title: m.topic_title || "Technical Inquiry",
-
-          assigned_mentor_name: m.assigned_mentor_name || "Lead Instructor",
-
-          doubt_title: m.doubt_title,
-
-          doubt_description: m.doubt_description,
-
-          code_snippet: m.code_snippet,
-
-          status: m.status || "pending",
-
-          priority: m.priority || "medium",
-
-          created_at: m.created_at || new Date().toISOString(),
-
-          updated_at: m.updated_at || new Date().toISOString(),
-
-          replies: [],
-        }));
-
-        this.saveToStorage("mentorRequests", this.mentorRequests);
-
-        this.notifySubscribers();
-      }
-    } catch (e) {
-      console.warn("Sync mentor requests error:", e);
-    }
-  }
-
-  public async syncMentorRequestRepliesFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
-
-    try {
-      const { data, error } = await supabase
-        .from("mentor_request_replies")
-        .select("*")
-        .order("created_at", { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        const replyMap = new Map<string, any[]>();
-
-        data.forEach((r: any) => {
-          const list = replyMap.get(r.request_id) || [];
-
-          list.push({
+  public syncSaturdaySpecialResourcesFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("saturdaySpecialResources", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("saturday_special_resources")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (!error && Array.isArray(data)) {
+          this.saturdaySpecialResources = data.map((r: any) => ({
             id: r.id,
-
-            request_id: r.request_id,
-
-            author_id: r.author_id,
-
-            author_name: r.author_name || "Mentor",
-
-            author_role: r.author_role || "mentor",
-
-            author_avatar: r.author_avatar,
-
-            message: r.message,
-
-            code_snippet: r.code_snippet,
-
+            session_id: r.session_id,
+            title: r.title,
+            description: r.description || "",
+            resource_type: r.resource_type || "other",
+            file_name: r.file_name || undefined,
+            mime_type: r.mime_type || undefined,
+            file_size_bytes: r.file_size_bytes ?? undefined,
+            storage_bucket: r.storage_bucket || undefined,
+            storage_path: r.storage_path || undefined,
+            external_url: r.external_url || undefined,
+            release_status: r.release_status || "released",
+            scheduled_release_at: r.scheduled_release_at || undefined,
+            is_published: r.is_published ?? true,
+            uploaded_by: r.uploaded_by || undefined,
             created_at: r.created_at,
+            updated_at: r.updated_at,
+          }));
+
+          this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
+          this.notifySubscribers();
+          this.scheduleNextReleaseCheck();
+        }
+      } catch (e) {
+        console.warn("Sync saturday special resources error:", e);
+      }
+    });
+  }
+
+  public syncNotificationsFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("notifications", async () => {
+      try {
+        let query = supabase
+          .from("notifications")
+          .select("id, user_id, title, message, type, link, read, dedupe_key, post_id, actor_id, created_at")
+          .order("created_at", { ascending: false })
+          .limit(100);
+
+        if (this.currentUser?.id && this.isValidUuid(this.currentUser.id)) {
+          query = query.eq("user_id", this.currentUser.id);
+        }
+
+        const { data, error } = await query;
+
+        if (!error && Array.isArray(data)) {
+          this.notifications = data.map((n: any) => ({
+            id: n.id,
+            user_id: n.user_id,
+            title: n.title,
+            message: n.message,
+            type: n.type || "system",
+            link: n.link || "",
+            read: n.read ?? false,
+            dedupe_key: n.dedupe_key || undefined,
+            post_id: n.post_id || undefined,
+            actor_id: n.actor_id || undefined,
+            created_at: n.created_at || new Date().toISOString(),
+          }));
+
+          this.saveToStorage("notifications", this.notifications);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.warn("Sync notifications error:", e);
+      }
+    });
+  }
+
+  public syncDiscussionsFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("discussions", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("discussion_posts")
+          .select("*, profiles:author_id(id, full_name, avatar_url)")
+          .order("created_at", { ascending: false });
+
+        if (!error && Array.isArray(data)) {
+          const replyCountByPost = new Map<string, number>();
+          this.discussionReplies.forEach((r) => {
+            replyCountByPost.set(r.post_id, (replyCountByPost.get(r.post_id) || 0) + 1);
           });
 
-          replyMap.set(r.request_id, list);
-        });
+          this.discussions = data.map((d: any) => {
+            const meta = this.resolveAuthorMeta(
+              d.author_id,
+              d.profiles,
+              d.author_name || "Community Member",
+              d.author_role || "student",
+            );
+            const likedBy = Array.isArray(d.liked_by)
+              ? d.liked_by
+              : Array.isArray(d.liked_by_user_ids)
+                ? d.liked_by_user_ids
+                : [];
+            const cachedReplyCount = replyCountByPost.get(d.id);
+            const dbReplyCount = Number(d.replies_count) || 0;
 
-        this.mentorRequests = this.mentorRequests.map((m) => ({
-          ...m,
+            return {
+              id: d.id,
+              author_id: d.author_id,
+              author_name: meta.name,
+              author_role: meta.role,
+              author_avatar: meta.avatar,
+              author_batch: d.author_batch || meta.batch,
+              course_id: d.course_id,
+              sub_module_id: d.sub_module_id,
+              title: d.title,
+              content: d.content,
+              category: d.category || "general",
+              tags: Array.isArray(d.tags) ? d.tags : [],
+              likes_count: Number(d.likes_count ?? likedBy.length) || 0,
+              liked_by_user_ids: likedBy,
+              replies_count: cachedReplyCount !== undefined ? Math.max(dbReplyCount, cachedReplyCount) : dbReplyCount,
+              created_at: d.created_at || new Date().toISOString(),
+            };
+          });
 
-          replies: replyMap.get(m.id) || m.replies || [],
-        }));
-
-        this.saveToStorage("mentorRequests", this.mentorRequests);
-
-        this.notifySubscribers();
+          this.saveToStorage("discussions", this.discussions);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.warn("Sync discussions error:", e);
       }
-    } catch (e) {
-      console.warn("Sync mentor replies error:", e);
-    }
+    });
+  }
+
+  public syncDiscussionRepliesFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("discussionReplies", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("discussion_replies")
+          .select("*, profiles:author_id(id, full_name, avatar_url)")
+          .order("created_at", { ascending: true });
+
+        if (!error && Array.isArray(data)) {
+          const replyCountByPost = new Map<string, number>();
+
+          this.discussionReplies = data.map((r: any) => {
+            replyCountByPost.set(r.post_id, (replyCountByPost.get(r.post_id) || 0) + 1);
+            const meta = this.resolveAuthorMeta(
+              r.author_id,
+              r.profiles,
+              r.author_name || "Member",
+              r.author_role || "student",
+            );
+            return {
+              id: r.id,
+              post_id: r.post_id,
+              author_id: r.author_id,
+              author_name: meta.name,
+              author_role: meta.role,
+              author_avatar: meta.avatar,
+              content: r.content,
+              created_at: r.created_at || new Date().toISOString(),
+            };
+          });
+
+          this.discussions = this.discussions.map((post) => ({
+            ...post,
+            replies_count: replyCountByPost.get(post.id) ?? 0,
+          }));
+
+          this.saveToStorage("discussionReplies", this.discussionReplies);
+          this.saveToStorage("discussions", this.discussions);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.warn("Sync discussion replies error:", e);
+      }
+    });
+  }
+
+  public syncMentorRequestsFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("mentorRequests", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("mentor_requests")
+          .select("*, profiles:student_id(id, full_name, email, avatar_url)")
+          .order("created_at", { ascending: false });
+
+        if (!error && Array.isArray(data)) {
+          const existingReplies = new Map(this.mentorRequests.map((m) => [m.id, m.replies || []]));
+
+          this.mentorRequests = data.map((m: any) => {
+            const meta = this.resolveAuthorMeta(m.student_id, m.profiles, m.student_name || "Student", "student");
+            const course = this.courses.find((c) => c.id === m.course_id);
+            return {
+              id: m.id,
+              student_id: m.student_id,
+              student_name: meta.name,
+              student_email: m.profiles?.email || m.student_email || meta.email,
+              course_id: m.course_id,
+              course_title: course?.title || m.course_title || "Course Doubt",
+              topic_title: m.topic_title || "Technical Inquiry",
+              assigned_mentor_name: m.assigned_mentor_name || course?.mentor_name || "Lead Instructor",
+              doubt_title: m.doubt_title,
+              doubt_description: m.doubt_description,
+              code_snippet: m.code_snippet,
+              status: m.status || "pending",
+              priority: m.priority || "medium",
+              created_at: m.created_at || new Date().toISOString(),
+              updated_at: m.updated_at || new Date().toISOString(),
+              replies: existingReplies.get(m.id) || [],
+            };
+          });
+
+          this.saveToStorage("mentorRequests", this.mentorRequests);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.warn("Sync mentor requests error:", e);
+      }
+    });
+  }
+
+  public syncMentorRequestRepliesFromSupabase() {
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
+
+    return this.runWithSyncLock("mentorReplies", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("mentor_request_replies")
+          .select("*, profiles:author_id(id, full_name, avatar_url)")
+          .order("created_at", { ascending: true });
+
+        if (!error && Array.isArray(data)) {
+          const replyMap = new Map<string, MentorRequestReply[]>();
+
+          data.forEach((r: any) => {
+            const list = replyMap.get(r.request_id) || [];
+            const meta = this.resolveAuthorMeta(
+              r.author_id,
+              r.profiles,
+              r.author_name || "Mentor",
+              (r.author_role === "student" ? "student" : "sub_admin") as "student" | "sub_admin" | "admin",
+            );
+            const text = r.content || r.message || "";
+            list.push({
+              id: r.id,
+              request_id: r.request_id,
+              author_id: r.author_id,
+              author_name: meta.name,
+              author_role: meta.role,
+              content: text,
+              message: text,
+              code_snippet: r.code_snippet,
+              created_at: r.created_at,
+            });
+            replyMap.set(r.request_id, list);
+          });
+
+          this.mentorRequests = this.mentorRequests.map((m) => ({
+            ...m,
+            replies: replyMap.get(m.id) || [],
+          }));
+
+          this.saveToStorage("mentorRequests", this.mentorRequests);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.warn("Sync mentor replies error:", e);
+      }
+    });
   }
 
   public async syncPracticalSubmissionsFromSupabase() {
@@ -2969,7 +3042,9 @@ class DataService {
               difficulty: fc.difficulty || "medium",
               source_ref: fc.source_ref || "",
               is_published: fc.is_published ?? true,
-              release_status: fc.is_published === false ? "held" : "released",
+              release_status: fc.release_status || (fc.is_published === false ? "held" : "released"),
+              scheduled_release_at: fc.scheduled_release_at || undefined,
+              released_at: fc.released_at || undefined,
               created_at: fc.created_at || new Date().toISOString(),
             };
           });
@@ -3040,7 +3115,9 @@ class DataService {
                 : [],
               source_ref: iq.source_ref || "",
               is_published: iq.is_published ?? true,
-              release_status: iq.is_published === false ? "held" : "released",
+              release_status: iq.release_status || (iq.is_published === false ? "held" : "released"),
+              scheduled_release_at: iq.scheduled_release_at || undefined,
+              released_at: iq.released_at || undefined,
               created_at: iq.created_at || new Date().toISOString(),
             };
           });
@@ -3253,14 +3330,19 @@ class DataService {
   }
 
   public setCurrentUser(user: User) {
+    const prevId = this.currentUser?.id;
     this.currentUser = user;
 
     localStorage.setItem("skillnova_current_user_id", user.id);
 
     this.notifyListeners();
 
-    if (isLiveSupabaseConfigured) {
-      void this.syncAllFromSupabase();
+    if (isLiveSupabaseConfigured && prevId !== user.id) {
+      if (!this.initialSyncDone) {
+        void this.syncAllFromSupabase();
+      } else {
+        void this.syncNotificationsFromSupabase();
+      }
     }
   }
 
@@ -5020,8 +5102,10 @@ class DataService {
         reference_links: topicData.reference_links || [],
         is_published: isReleased,
         release_status: releaseStatus,
+        release_mode: topicData.release_mode || (isReleased ? "immediate" : "scheduled"),
         scheduled_release_at: topicData.scheduled_release_at,
         released_at: isReleased ? new Date().toISOString() : undefined,
+        published_at: isReleased ? new Date().toISOString() : undefined,
         released_by: topicData.released_by || "Administrator",
         resource_category: topicData.resource_category || "pdf",
         has_recording: Boolean(recordingLink),
@@ -5053,8 +5137,10 @@ class DataService {
             doc_page_range: topicData.doc_page_range || null,
             is_published: newTopic.is_published,
             release_status: newTopic.release_status,
+            release_mode: newTopic.release_mode,
             scheduled_release_at: newTopic.scheduled_release_at || null,
             released_at: newTopic.released_at || null,
+            published_at: newTopic.published_at || null,
             released_by: newTopic.released_by,
           })
           .select()
@@ -5200,20 +5286,20 @@ class DataService {
   }
 
   private notifyEnrolledStudents(topic: Topic) {
+    // When connected to live Supabase, trg_topic_release_notify handles deduplicated notifications atomically on release.
+    if (isLiveSupabaseConfigured) return;
+
     this.getStudents().forEach((student) => {
       const assigned =
         student.assigned_courses || student.enrolledCourseIds || [];
 
       if (assigned.includes(topic.course_id)) {
-        this.createNotification({
+        void this.createNotification({
           user_id: student.id,
-
           title: `Resource Released: ${topic.title}`,
-
           message: `New curriculum material is now available in your enrolled course.`,
-
           type: "resource",
-
+          dedupe_key: `topic_release:${topic.id}:${student.id}`,
           link: `/student/courses/${topic.course_id}`,
         });
       }
@@ -5418,12 +5504,20 @@ class DataService {
         dbPayload.drive_notes_link = updates.drive_notes_link ?? updates.doc_url ?? null;
       }
       if (updates.pdf_url !== undefined) dbPayload.pdf_url = updates.pdf_url || null;
-      if (updates.release_status !== undefined) dbPayload.release_status = updates.release_status;
+      if (updates.release_status !== undefined) {
+        dbPayload.release_status = updates.release_status;
+        dbPayload.release_mode = updates.release_status === "scheduled" ? "scheduled" : "immediate";
+      }
+      if (updates.release_mode !== undefined) dbPayload.release_mode = updates.release_mode;
       if (updates.is_published !== undefined) dbPayload.is_published = updates.is_published;
       if (updates.scheduled_release_at !== undefined) {
         dbPayload.scheduled_release_at = updates.scheduled_release_at || null;
       }
-      if (updates.released_at !== undefined) dbPayload.released_at = updates.released_at || null;
+      if (updates.released_at !== undefined) {
+        dbPayload.released_at = updates.released_at || null;
+        dbPayload.published_at = updates.released_at || null;
+      }
+      if (updates.published_at !== undefined) dbPayload.published_at = updates.published_at || null;
       if (updates.slide_start !== undefined) dbPayload.slide_start = updates.slide_start;
       if (updates.slide_end !== undefined) dbPayload.slide_end = updates.slide_end;
       if (updates.total_slides !== undefined) dbPayload.total_slides = updates.total_slides;
@@ -5461,41 +5555,7 @@ class DataService {
   }
 
   public getReleasedTopics(courseId?: string): Topic[] {
-    const now = new Date().getTime();
-
-    let updatedAny = false;
-
-    this.topics.forEach((t) => {
-      if (t.release_status === "scheduled" && t.scheduled_release_at) {
-        if (new Date(t.scheduled_release_at).getTime() <= now) {
-          t.release_status = "released";
-
-          t.is_published = true;
-
-          t.released_at = new Date().toISOString();
-
-          updatedAny = true;
-
-          if (isLiveSupabaseConfigured) {
-            supabase
-              .from("topics")
-              .update({
-                release_status: "released",
-                is_published: true,
-                released_at: t.released_at,
-              })
-              .eq("id", t.id)
-              .then(null, (err) => console.warn("Topic auto-release update error:", err));
-          }
-
-          this.notifyEnrolledStudents(t);
-        }
-      }
-    });
-
-    if (updatedAny) {
-      this.saveToStorage("topics", this.topics);
-    }
+    this.checkScheduledReleases();
 
     let list = this.topics.filter(
       (t) =>
@@ -6253,128 +6313,227 @@ class DataService {
     };
   }
 
-  // --- Automatic Release Checker ---
+  // --- Automatic Release Checker & Exact-Time Scheduler ---
 
-  public checkScheduledReleases() {
-    const now = new Date();
+  public async triggerDueServerReleases(): Promise<void> {
+    if (!isLiveSupabaseConfigured) return;
+    if (this.releaseRpcInFlight) return this.releaseRpcInFlight;
 
-    let hasChanges = false;
-
-    // Check slide allocations
-
-    this.slideAllocations.forEach((alloc) => {
-      if (alloc.release_status === "scheduled" && alloc.scheduled_release_at) {
-        const releaseTime = new Date(alloc.scheduled_release_at);
-
-        if (releaseTime <= now) {
-          alloc.release_status = "released";
-
-          alloc.released_at = now.toISOString();
-
-          alloc.released_by = alloc.released_by || "Auto Scheduler";
-
-          hasChanges = true;
-
-          if (isLiveSupabaseConfigured) {
-            supabase
-              .from("presentation_slide_allocations")
-              .update({
-                release_status: "released",
-
-                released_at: alloc.released_at,
-
-                released_by: alloc.released_by,
-
-                updated_at: now.toISOString(),
-              })
-              .eq("id", alloc.id)
-              .then(null, (err) =>
-                console.warn("Scheduled release update error:", err),
-              );
-          }
-
-          this.addAuditLogEntry({
-            action: "release",
-
-            resource_id: alloc.id,
-
-            resource_title: `Slides ${alloc.start_slide}-${alloc.end_slide}`,
-
-            performed_by: "Auto Scheduler",
-
-            details: `Scheduled slide range ${alloc.start_slide} to ${alloc.end_slide} automatically released at ${now.toISOString()}`,
-          });
+    this.releaseRpcInFlight = (async () => {
+      try {
+        const { data: promotedCount, error } = await supabase.rpc("process_scheduled_releases");
+        if (!error && typeof promotedCount === "number" && promotedCount > 0) {
+          await Promise.allSettled([
+            this.syncQuizzesFromSupabase(),
+            this.syncTopicsFromSupabase(),
+            this.syncSlideAllocationsFromSupabase(),
+            this.syncPdfAllocationsFromSupabase(),
+            this.syncFlashcardsFromSupabase(),
+            this.syncInterviewQuestionsFromSupabase(),
+            this.syncSaturdaySpecialsFromSupabase(),
+            this.syncSaturdaySpecialResourcesFromSupabase(),
+            this.syncNotificationsFromSupabase(),
+          ]);
         }
+      } catch (e) {
+        console.warn("process_scheduled_releases note:", e);
+      } finally {
+        this.releaseRpcInFlight = null;
+        this.scheduleNextReleaseCheck();
       }
-    });
+    })();
 
-    // Check topics
+    return this.releaseRpcInFlight;
+  }
 
-    this.topics.forEach((topic) => {
-      if (topic.release_status === "scheduled" && topic.scheduled_release_at) {
-        const releaseTime = new Date(topic.scheduled_release_at);
-
-        if (releaseTime <= now) {
-          topic.release_status = "released";
-
-          topic.is_published = true;
-
-          topic.released_at = now.toISOString();
-
-          topic.released_by = topic.released_by || "Auto Scheduler";
-
-          hasChanges = true;
-
-          if (isLiveSupabaseConfigured) {
-            supabase
-              .from("topics")
-              .update({
-                release_status: "released",
-
-                is_published: true,
-
-                released_at: topic.released_at,
-
-                released_by: topic.released_by,
-
-                updated_at: now.toISOString(),
-              })
-              .eq("id", topic.id)
-              .then(null, (err) =>
-                console.warn("Scheduled topic release update error:", err),
-              );
-          }
-
-          this.addAuditLogEntry({
-            action: "release",
-
-            resource_id: topic.id,
-
-            resource_title: topic.title,
-
-            course_id: topic.course_id,
-
-            performed_by: "Auto Scheduler",
-
-            details: `Scheduled topic "${topic.title}" automatically released to students`,
-          });
-
-          this.notifyEnrolledStudents(topic);
-        }
-      }
-    });
-
-    if (hasChanges) {
-      this.saveToStorage("slideAllocations", this.slideAllocations);
-
-      this.saveToStorage("topics", this.topics);
-
-      this.notifySubscribers();
+  private scheduleNextReleaseCheck() {
+    if (this.exactReleaseTimer) {
+      clearTimeout(this.exactReleaseTimer);
+      this.exactReleaseTimer = null;
     }
 
-    this.checkScheduledPdfReleases();
+    const now = Date.now();
+    const candidates: number[] = [];
 
-    this.checkQuizSchedules();
+    this.topics.forEach((t) => {
+      if (t.release_status === "scheduled" && t.scheduled_release_at) {
+        candidates.push(new Date(t.scheduled_release_at).getTime());
+      }
+    });
+    this.slideAllocations.forEach((a) => {
+      if (a.release_status === "scheduled" && a.scheduled_release_at) {
+        candidates.push(new Date(a.scheduled_release_at).getTime());
+      }
+    });
+    this.pdfAllocations.forEach((a) => {
+      if (a.release_status === "scheduled" && a.scheduled_release_at) {
+        candidates.push(new Date(a.scheduled_release_at).getTime());
+      }
+    });
+    this.flashcards.forEach((f) => {
+      if (f.release_status === "scheduled" && f.scheduled_release_at) {
+        candidates.push(new Date(f.scheduled_release_at).getTime());
+      }
+    });
+    this.interviews.forEach((iq) => {
+      if (iq.release_status === "scheduled" && iq.scheduled_release_at) {
+        candidates.push(new Date(iq.scheduled_release_at).getTime());
+      }
+    });
+    this.saturdaySpecial.forEach((s) => {
+      if (s.release_status === "scheduled" && s.scheduled_release_at) {
+        candidates.push(new Date(s.scheduled_release_at).getTime());
+      }
+    });
+    this.saturdaySpecialResources.forEach((r) => {
+      if (r.release_status === "scheduled" && r.scheduled_release_at) {
+        candidates.push(new Date(r.scheduled_release_at).getTime());
+      }
+    });
+    this.quizzesList.forEach((q) => {
+      if (q.status === "upcoming" && q.start_time) {
+        candidates.push(new Date(q.start_time).getTime());
+      }
+      if ((q.status === "upcoming" || q.status === "active") && q.end_time) {
+        candidates.push(new Date(q.end_time).getTime());
+      }
+    });
+
+    const nextDue = candidates
+      .filter((ts) => Number.isFinite(ts) && ts > now - 1000 && ts <= now + 3600000)
+      .sort((a, b) => a - b)[0];
+
+    if (nextDue !== undefined) {
+      const delayMs = Math.max(250, nextDue - now + 350);
+      this.exactReleaseTimer = setTimeout(() => {
+        this.checkScheduledReleases();
+      }, delayMs);
+    }
+  }
+
+  public checkScheduledReleases() {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const hasDueTopic = this.topics.some(
+      (t) => t.release_status === "scheduled" && t.scheduled_release_at && new Date(t.scheduled_release_at).getTime() <= nowMs,
+    );
+    const hasDueSlide = this.slideAllocations.some(
+      (a) => a.release_status === "scheduled" && a.scheduled_release_at && new Date(a.scheduled_release_at).getTime() <= nowMs,
+    );
+    const hasDuePdf = this.pdfAllocations.some(
+      (a) => a.release_status === "scheduled" && a.scheduled_release_at && new Date(a.scheduled_release_at).getTime() <= nowMs,
+    );
+    const hasDueFlashcard = this.flashcards.some(
+      (f) => f.release_status === "scheduled" && f.scheduled_release_at && new Date(f.scheduled_release_at).getTime() <= nowMs,
+    );
+    const hasDueInterview = this.interviews.some(
+      (iq) => iq.release_status === "scheduled" && iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() <= nowMs,
+    );
+    const hasDueSaturday =
+      this.saturdaySpecial.some(
+        (s) => s.release_status === "scheduled" && s.scheduled_release_at && new Date(s.scheduled_release_at).getTime() <= nowMs,
+      ) ||
+      this.saturdaySpecialResources.some(
+        (r) => r.release_status === "scheduled" && r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs,
+      );
+    const hasDueQuiz = this.quizzesList.some((q) => {
+      const st = q.start_time ? new Date(q.start_time).getTime() : 0;
+      const et = q.end_time ? new Date(q.end_time).getTime() : Infinity;
+      const expected = nowMs < st ? "upcoming" : nowMs <= et ? "active" : "closed";
+      return expected !== q.status;
+    });
+
+    const anyDue = hasDueTopic || hasDueSlide || hasDuePdf || hasDueFlashcard || hasDueInterview || hasDueSaturday || hasDueQuiz;
+
+    if (isLiveSupabaseConfigured) {
+      if (anyDue) {
+        void this.triggerDueServerReleases();
+      } else {
+        this.scheduleNextReleaseCheck();
+      }
+      return;
+    }
+
+    // Offline fallback mode updates in-memory state cleanly
+    let hasChanges = false;
+    if (hasDueSlide) {
+      this.slideAllocations.forEach((alloc) => {
+        if (alloc.release_status === "scheduled" && alloc.scheduled_release_at && new Date(alloc.scheduled_release_at).getTime() <= nowMs) {
+          alloc.release_status = "released";
+          alloc.released_at = nowIso;
+          hasChanges = true;
+        }
+      });
+    }
+    if (hasDueTopic) {
+      this.topics.forEach((topic) => {
+        if (topic.release_status === "scheduled" && topic.scheduled_release_at && new Date(topic.scheduled_release_at).getTime() <= nowMs) {
+          topic.release_status = "released";
+          topic.is_published = true;
+          topic.released_at = nowIso;
+          hasChanges = true;
+          this.notifyEnrolledStudents(topic);
+        }
+      });
+    }
+    if (hasDuePdf) {
+      this.pdfAllocations.forEach((alloc) => {
+        if (alloc.release_status === "scheduled" && alloc.scheduled_release_at && new Date(alloc.scheduled_release_at).getTime() <= nowMs) {
+          alloc.release_status = "released";
+          alloc.released_at = nowIso;
+          hasChanges = true;
+        }
+      });
+    }
+    if (hasDueFlashcard) {
+      this.flashcards.forEach((f) => {
+        if (f.release_status === "scheduled" && f.scheduled_release_at && new Date(f.scheduled_release_at).getTime() <= nowMs) {
+          f.release_status = "released";
+          f.released_at = nowIso;
+          hasChanges = true;
+        }
+      });
+    }
+    if (hasDueInterview) {
+      this.interviews.forEach((iq) => {
+        if (iq.release_status === "scheduled" && iq.scheduled_release_at && new Date(iq.scheduled_release_at).getTime() <= nowMs) {
+          iq.release_status = "released";
+          iq.released_at = nowIso;
+          hasChanges = true;
+        }
+      });
+    }
+    if (hasDueSaturday) {
+      this.saturdaySpecial.forEach((s) => {
+        if (s.release_status === "scheduled" && s.scheduled_release_at && new Date(s.scheduled_release_at).getTime() <= nowMs) {
+          s.release_status = "released";
+          s.is_published = true;
+          hasChanges = true;
+        }
+      });
+      this.saturdaySpecialResources.forEach((r) => {
+        if (r.release_status === "scheduled" && r.scheduled_release_at && new Date(r.scheduled_release_at).getTime() <= nowMs) {
+          r.release_status = "released";
+          r.is_published = true;
+          hasChanges = true;
+        }
+      });
+    }
+    if (hasDueQuiz) {
+      this.checkQuizSchedules();
+    }
+    if (hasChanges) {
+      this.saveToStorage("slideAllocations", this.slideAllocations);
+      this.saveToStorage("topics", this.topics);
+      this.saveToStorage("pdfAllocations", this.pdfAllocations);
+      this.saveToStorage("flashcards", this.flashcards);
+      this.saveToStorage("interviews", this.interviews);
+      this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
+      this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
+      this.notifySubscribers();
+    }
+    this.scheduleNextReleaseCheck();
   }
 
   // --- Google Drive Link Access Validation Helper ---
@@ -6819,6 +6978,12 @@ class DataService {
     const difficulty = (isObj ? topicIdOrData.difficulty : difficultyArg) || "medium";
     const sourceRef = isObj ? topicIdOrData.source_ref : undefined;
     const isPublished = isObj ? topicIdOrData.is_published !== false : true;
+    const releaseStatus = isObj && topicIdOrData.release_status
+      ? topicIdOrData.release_status
+      : isPublished
+        ? "released"
+        : "scheduled";
+    const scheduledReleaseAt = isObj ? topicIdOrData.scheduled_release_at : undefined;
 
     if (!question || !answer) {
       throw new Error("Both flashcard question and answer are required.");
@@ -6882,6 +7047,9 @@ class DataService {
         answer,
         difficulty,
         is_published: isPublished,
+        release_status: releaseStatus,
+        scheduled_release_at: scheduledReleaseAt || null,
+        released_at: isPublished ? new Date().toISOString() : null,
       };
       if (refs.jobId) insertPayload.job_id = refs.jobId;
       if (sourceRef) insertPayload.source_ref = sourceRef;
@@ -6908,7 +7076,9 @@ class DataService {
         difficulty: data.difficulty || "medium",
         source_ref: data.source_ref || "",
         is_published: data.is_published ?? true,
-        release_status: data.is_published === false ? "held" : "released",
+        release_status: data.release_status || (data.is_published === false ? "held" : "released"),
+        scheduled_release_at: data.scheduled_release_at || undefined,
+        released_at: data.released_at || undefined,
         created_at: data.created_at || new Date().toISOString(),
       };
 
@@ -6917,6 +7087,7 @@ class DataService {
         ...this.flashcards.filter((f) => f.id !== persisted.id),
       ];
       this.notifySubscribers();
+      this.scheduleNextReleaseCheck();
       return persisted;
     }
 
@@ -6942,7 +7113,14 @@ class DataService {
     const topicIds = new Set(
       this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id),
     );
+    const isStaff = this.currentUser?.role === "admin" || this.currentUser?.role === "sub_admin";
     return this.flashcards.filter((f) => {
+      if (!isStaff) {
+        if (f.is_published === false) return false;
+        if (f.release_status === "scheduled" || f.release_status === "held" || f.release_status === "hold") {
+          return false;
+        }
+      }
       if (f.module_id) return f.module_id === moduleId;
       if (f.topic_id) return topicIds.has(f.topic_id) || f.topic_id === moduleId;
       return Boolean(courseId && f.course_id === courseId);
@@ -6989,6 +7167,9 @@ class DataService {
       if (updates.difficulty !== undefined) dbPayload.difficulty = updates.difficulty;
       if (updates.source_ref !== undefined) dbPayload.source_ref = updates.source_ref;
       if (updates.is_published !== undefined) dbPayload.is_published = updates.is_published;
+      if (updates.release_status !== undefined) dbPayload.release_status = updates.release_status;
+      if (updates.scheduled_release_at !== undefined) dbPayload.scheduled_release_at = updates.scheduled_release_at || null;
+      if (updates.released_at !== undefined) dbPayload.released_at = updates.released_at || null;
       if (updates.topic_id !== undefined) {
         if (updates.topic_id) {
           const refs = await this.resolveAndValidateStudyAidRefs({
@@ -7116,6 +7297,9 @@ class DataService {
         model_answer: cleanAnswer,
         key_talking_points: Array.isArray(keyPoints) ? keyPoints : [],
         is_published: isPublished,
+        release_status: releaseStatus,
+        scheduled_release_at: options?.scheduled_release_at || null,
+        released_at: isPublished ? new Date().toISOString() : null,
       };
       if (refs.jobId) insertPayload.job_id = refs.jobId;
       if (options?.source_ref) insertPayload.source_ref = options.source_ref;
@@ -7145,7 +7329,9 @@ class DataService {
           : [],
         source_ref: data.source_ref || "",
         is_published: data.is_published ?? true,
-        release_status: data.is_published === false ? "held" : "released",
+        release_status: data.release_status || (data.is_published === false ? "held" : "released"),
+        scheduled_release_at: data.scheduled_release_at || undefined,
+        released_at: data.released_at || undefined,
         created_at: data.created_at || new Date().toISOString(),
       };
 
@@ -7153,6 +7339,9 @@ class DataService {
         persisted,
         ...this.interviews.filter((iq) => iq.id !== persisted.id),
       ];
+      this.notifySubscribers();
+      this.scheduleNextReleaseCheck();
+      return persisted;
       this.notifySubscribers();
       return persisted;
     }
@@ -7325,11 +7514,23 @@ class DataService {
 
   // --- Saturday Special ---
 
+  public getSaturdaySpecialResources(sessionId?: string): SaturdaySpecialResource[] {
+    if (sessionId) {
+      return this.saturdaySpecialResources.filter((r) => r.session_id === sessionId);
+    }
+    return [...this.saturdaySpecialResources];
+  }
+
   public getSaturdaySpecials(): SaturdaySpecial[] {
-    return [...this.saturdaySpecial].sort(
-      (a, b) =>
-        new Date(b.session_date).getTime() - new Date(a.session_date).getTime(),
-    );
+    return [...this.saturdaySpecial]
+      .map((s) => ({
+        ...s,
+        resources: this.saturdaySpecialResources.filter((r) => r.session_id === s.id),
+      }))
+      .sort(
+        (a, b) =>
+          new Date(b.session_date).getTime() - new Date(a.session_date).getTime(),
+      );
   }
 
   public async addSaturdaySpecial(
@@ -7341,29 +7542,28 @@ class DataService {
         ? session.session_date
         : new Date(Date.now() + 7 * 86400000).toISOString();
 
+    const releaseStatus = session.release_status || "released";
+    const isPublished = session.is_published ?? releaseStatus === "released";
+
     const payload: any = {
       title: session.title || "Emerging Tech Session",
-
       category: session.category || "Generative AI",
-
       description: session.description || "",
-
       speaker: session.speaker || "Guest Specialist",
-
       speaker_role: session.speaker_role || "Industry Expert",
-
       session_date: sessionDateIso,
-
       cover_image:
         session.cover_image ||
         "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80",
-
       recording_url: session.recording_url || "",
-
-      slides_url: session.slides_url || "",
-
-      resources_url: session.resources_url || session.slides_url || "",
-
+      slides_url: session.ppt_url || session.slides_url || "",
+      ppt_url: session.ppt_url || session.slides_url || "",
+      notes_url: session.notes_url || "",
+      doc_url: session.doc_url || "",
+      resources_url: session.resources_url || session.doc_url || session.notes_url || session.slides_url || "",
+      release_status: releaseStatus === "held" ? "hold" : releaseStatus,
+      scheduled_release_at: session.scheduled_release_at || null,
+      is_published: isPublished,
       is_upcoming: session.is_upcoming ?? true,
     };
 
@@ -7378,112 +7578,215 @@ class DataService {
           .single();
 
         if (error) {
-          console.error(
-            "[SkillNova Supabase] addSaturdaySpecial error:",
-            error,
-          );
-
+          console.error("[SkillNova Supabase] addSaturdaySpecial error:", error);
           throw new Error(error.message);
         }
 
         if (data) {
           newSession = {
             id: data.id,
-
             title: data.title,
-
             category: data.category,
-
             description: data.description || "",
-
             speaker: data.speaker,
-
             speaker_role: data.speaker_role,
-
-            session_date: new Date(data.session_date).toLocaleString("en-IN", {
+            session_date: data.session_date,
+            date: new Date(data.session_date).toLocaleString("en-IN", {
               dateStyle: "full",
               timeStyle: "short",
             }),
-
             cover_image: data.cover_image,
-
             recording_url: data.recording_url,
-
             slides_url: data.slides_url,
-
+            ppt_url: data.ppt_url || data.slides_url || "",
+            notes_url: data.notes_url || "",
+            doc_url: data.doc_url || "",
             resources_url: data.resources_url,
-
             zoom_join_url: data.recording_url,
-
+            release_status: data.release_status || "released",
+            scheduled_release_at: data.scheduled_release_at || undefined,
+            is_published: data.is_published ?? true,
             is_upcoming: data.is_upcoming,
-
             attendees_count: 0,
+            resources: [],
           };
 
-          this.saturdaySpecial.unshift(newSession);
-
+          this.saturdaySpecial = [
+            newSession,
+            ...this.saturdaySpecial.filter((s) => s.id !== newSession.id),
+          ];
           this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
-
           this.notifySubscribers();
-
+          this.scheduleNextReleaseCheck();
           return newSession;
         }
       } catch (err: any) {
         console.error("addSaturdaySpecial failed:", err);
-
         throw err;
       }
     }
 
     newSession = {
       id: `sat-${Date.now()}`,
-
       ...payload,
-
       attendees_count: 0,
+      resources: [],
     };
 
     this.saturdaySpecial.unshift(newSession);
-
     this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
-
     this.notifySubscribers();
-
     return newSession;
   }
 
   public async updateSaturdaySpecial(id: string, updates: Partial<SaturdaySpecial>): Promise<boolean> {
-    this.saturdaySpecial = this.saturdaySpecial.map(s => {
-      if (s.id === id) {
-        return { ...s, ...updates };
-      }
-      return s;
-    });
-    this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
-
     if (isLiveSupabaseConfigured) {
       try {
         const targetId = ensureUuid(id);
-        const dbPayload: any = {};
+        const dbPayload: any = { updated_at: new Date().toISOString() };
         if (updates.title !== undefined) dbPayload.title = updates.title;
         if (updates.category !== undefined) dbPayload.category = updates.category;
         if (updates.description !== undefined) dbPayload.description = updates.description;
         if (updates.session_date !== undefined) dbPayload.session_date = updates.session_date;
         if (updates.recording_url !== undefined) dbPayload.recording_url = updates.recording_url;
         if (updates.slides_url !== undefined || updates.ppt_url !== undefined) {
-          dbPayload.slides_url = updates.ppt_url || updates.slides_url;
+          dbPayload.slides_url = updates.ppt_url ?? updates.slides_url;
+          dbPayload.ppt_url = updates.ppt_url ?? updates.slides_url;
         }
+        if (updates.notes_url !== undefined) dbPayload.notes_url = updates.notes_url;
+        if (updates.doc_url !== undefined) dbPayload.doc_url = updates.doc_url;
         if (updates.resources_url !== undefined || updates.notes_url !== undefined || updates.doc_url !== undefined) {
-          dbPayload.resources_url = updates.doc_url || updates.notes_url || updates.resources_url;
+          dbPayload.resources_url = updates.resources_url || updates.doc_url || updates.notes_url || "";
         }
         if (updates.cover_image !== undefined) dbPayload.cover_image = updates.cover_image;
+        if (updates.release_status !== undefined) {
+          dbPayload.release_status = updates.release_status === "held" ? "hold" : updates.release_status;
+        }
+        if (updates.scheduled_release_at !== undefined) {
+          dbPayload.scheduled_release_at = updates.scheduled_release_at || null;
+        }
+        if (updates.is_published !== undefined) dbPayload.is_published = updates.is_published;
         if (updates.is_upcoming !== undefined) dbPayload.is_upcoming = updates.is_upcoming;
 
-        await supabase.from("saturday_special").update(dbPayload).eq("id", targetId);
+        const { error } = await supabase.from("saturday_special").update(dbPayload).eq("id", targetId);
+        if (error) {
+          throw new Error(error.message);
+        }
       } catch (err: any) {
         console.warn("updateSaturdaySpecial supabase error:", err);
+        throw err;
       }
     }
+
+    this.saturdaySpecial = this.saturdaySpecial.map((s) => {
+      if (s.id === id) {
+        return { ...s, ...updates };
+      }
+      return s;
+    });
+    this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
+    this.notifySubscribers();
+    this.scheduleNextReleaseCheck();
+    return true;
+  }
+
+  public async addSaturdaySpecialResource(
+    res: Partial<SaturdaySpecialResource>,
+  ): Promise<SaturdaySpecialResource> {
+    if (!res.session_id) throw new Error("session_id is required.");
+
+    const releaseStatus = res.release_status || "released";
+    const isPublished = res.is_published ?? releaseStatus === "released";
+
+    const payload: any = {
+      session_id: ensureUuid(res.session_id),
+      title: res.title || res.file_name || "Session Material",
+      description: res.description || "",
+      resource_type: res.resource_type || "other",
+      file_name: res.file_name || null,
+      mime_type: res.mime_type || null,
+      file_size_bytes: res.file_size_bytes ?? null,
+      storage_bucket: res.storage_bucket || null,
+      storage_path: res.storage_path || null,
+      external_url: res.external_url || null,
+      release_status: releaseStatus,
+      scheduled_release_at: res.scheduled_release_at || null,
+      is_published: isPublished,
+      uploaded_by: this.currentUser?.id && this.isValidUuid(this.currentUser.id) ? this.currentUser.id : null,
+    };
+
+    if (isLiveSupabaseConfigured) {
+      const { data, error } = await supabase
+        .from("saturday_special_resources")
+        .insert(payload)
+        .select()
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message || "Failed to save Saturday Special resource.");
+      }
+
+      const created: SaturdaySpecialResource = {
+        id: data.id,
+        session_id: data.session_id,
+        title: data.title,
+        description: data.description || "",
+        resource_type: data.resource_type,
+        file_name: data.file_name || undefined,
+        mime_type: data.mime_type || undefined,
+        file_size_bytes: data.file_size_bytes ?? undefined,
+        storage_bucket: data.storage_bucket || undefined,
+        storage_path: data.storage_path || undefined,
+        external_url: data.external_url || undefined,
+        release_status: data.release_status,
+        scheduled_release_at: data.scheduled_release_at || undefined,
+        is_published: data.is_published ?? true,
+        uploaded_by: data.uploaded_by || undefined,
+        created_at: data.created_at,
+        updated_at: data.updated_at,
+      };
+
+      this.saturdaySpecialResources = [
+        created,
+        ...this.saturdaySpecialResources.filter((r) => r.id !== created.id),
+      ];
+      this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
+      this.notifySubscribers();
+      this.scheduleNextReleaseCheck();
+      return created;
+    }
+
+    const offlineCreated: SaturdaySpecialResource = {
+      id: `satres-${Date.now()}`,
+      ...payload,
+      created_at: new Date().toISOString(),
+    };
+    this.saturdaySpecialResources.unshift(offlineCreated);
+    this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
+    this.notifySubscribers();
+    return offlineCreated;
+  }
+
+  public async deleteSaturdaySpecialResource(id: string): Promise<boolean> {
+    const target = this.saturdaySpecialResources.find((r) => r.id === id);
+
+    if (isLiveSupabaseConfigured) {
+      const { error } = await supabase
+        .from("saturday_special_resources")
+        .delete()
+        .eq("id", ensureUuid(id));
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (target?.storage_bucket && target?.storage_path) {
+        await storageService.deleteStorageObject(target.storage_bucket, target.storage_path);
+      }
+    }
+
+    this.saturdaySpecialResources = this.saturdaySpecialResources.filter((r) => r.id !== id);
+    this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
     this.notifySubscribers();
     return true;
   }
@@ -7726,6 +8029,8 @@ class DataService {
   }
 
   public async deleteSaturdaySpecial(id: string): Promise<boolean> {
+    const attached = this.saturdaySpecialResources.filter((r) => r.session_id === id);
+
     if (isLiveSupabaseConfigured) {
       try {
         const targetId = ensureUuid(id);
@@ -7736,24 +8041,25 @@ class DataService {
           .eq("id", targetId);
 
         if (error) {
-          console.error(
-            "[SkillNova Supabase] deleteSaturdaySpecial error:",
-            error,
-          );
-
+          console.error("[SkillNova Supabase] deleteSaturdaySpecial error:", error);
           throw new Error(error.message);
+        }
+
+        for (const item of attached) {
+          if (item.storage_bucket && item.storage_path) {
+            await storageService.deleteStorageObject(item.storage_bucket, item.storage_path);
+          }
         }
       } catch (e: any) {
         console.error("deleteSaturdaySpecial failed:", e);
-
         throw e;
       }
     }
 
     this.saturdaySpecial = this.saturdaySpecial.filter((s) => s.id !== id);
-
+    this.saturdaySpecialResources = this.saturdaySpecialResources.filter((r) => r.session_id !== id);
     this.saveToStorage("saturdaySpecial", this.saturdaySpecial);
-
+    this.saveToStorage("saturdaySpecialResources", this.saturdaySpecialResources);
     this.notifySubscribers();
 
     return true;
@@ -7770,36 +8076,30 @@ class DataService {
           .eq("id", targetId);
 
         if (error) {
-          console.error(
-            "[SkillNova Supabase] deleteDiscussionPost error:",
-            error,
-          );
-
+          console.error("[SkillNova Supabase] deleteDiscussionPost error:", error);
           throw new Error(error.message);
         }
       } catch (e: any) {
         console.error("deleteDiscussionPost failed:", e);
-
         throw e;
       }
     }
 
     this.discussions = this.discussions.filter((d) => d.id !== id);
-
-    this.discussionReplies = this.discussionReplies.filter(
-      (r) => r.post_id !== id,
-    );
+    this.discussionReplies = this.discussionReplies.filter((r) => r.post_id !== id);
+    this.notifications = this.notifications.filter((n) => n.post_id !== id && !n.link?.includes(id));
 
     this.saveToStorage("discussions", this.discussions);
-
     this.saveToStorage("discussionReplies", this.discussionReplies);
-
+    this.saveToStorage("notifications", this.notifications);
     this.notifySubscribers();
 
     return true;
   }
 
   public async deleteDiscussionReply(id: string): Promise<boolean> {
+    const targetReply = this.discussionReplies.find((r) => r.id === id);
+
     if (isLiveSupabaseConfigured) {
       try {
         const targetId = ensureUuid(id);
@@ -7810,24 +8110,26 @@ class DataService {
           .eq("id", targetId);
 
         if (error) {
-          console.error(
-            "[SkillNova Supabase] deleteDiscussionReply error:",
-            error,
-          );
-
+          console.error("[SkillNova Supabase] deleteDiscussionReply error:", error);
           throw new Error(error.message);
         }
       } catch (e: any) {
         console.error("deleteDiscussionReply failed:", e);
-
         throw e;
       }
     }
 
     this.discussionReplies = this.discussionReplies.filter((r) => r.id !== id);
 
-    this.saveToStorage("discussionReplies", this.discussionReplies);
+    if (targetReply?.post_id) {
+      const actualCount = this.discussionReplies.filter((r) => r.post_id === targetReply.post_id).length;
+      this.discussions = this.discussions.map((d) =>
+        d.id === targetReply.post_id ? { ...d, replies_count: actualCount } : d,
+      );
+      this.saveToStorage("discussions", this.discussions);
+    }
 
+    this.saveToStorage("discussionReplies", this.discussionReplies);
     this.notifySubscribers();
 
     return true;
@@ -8146,18 +8448,21 @@ class DataService {
   public async createNotification(
     n: Omit<Notification, "id" | "read" | "created_at">,
   ): Promise<Notification> {
+    if (n.dedupe_key) {
+      const existing = this.notifications.find(
+        (item) => item.user_id === n.user_id && item.dedupe_key === n.dedupe_key,
+      );
+      if (existing) return existing;
+    }
+
     const newNotif: Notification = {
       ...n,
-
       id: `notif-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-
       read: false,
-
       created_at: new Date().toISOString(),
     };
 
     this.notifications.unshift(newNotif);
-
     this.saveToStorage("notifications", this.notifications);
 
     if (isLiveSupabaseConfigured && n.user_id && n.user_id !== "all") {
@@ -8166,23 +8471,20 @@ class DataService {
           .from("notifications")
           .insert({
             user_id: ensureUuid(n.user_id),
-
             title: n.title,
-
             message: n.message,
-
             type: n.type,
-
             link: n.link || null,
-
             read: false,
+            dedupe_key: n.dedupe_key || null,
+            post_id: n.post_id ? ensureUuid(n.post_id) : null,
+            actor_id: n.actor_id ? ensureUuid(n.actor_id) : null,
           })
           .select()
           .single();
 
         if (!error && data) {
           newNotif.id = data.id;
-
           this.saveToStorage("notifications", this.notifications);
         }
       } catch (e) {
@@ -8191,7 +8493,6 @@ class DataService {
     }
 
     this.notifySubscribers();
-
     return newNotif;
   }
 
@@ -8521,64 +8822,101 @@ class DataService {
     return newPost;
   }
 
-  public toggleLikeDiscussion(
+  public async toggleLikeDiscussion(
     postId: string,
     userId: string,
-  ): DiscussionPost | undefined {
+  ): Promise<DiscussionPost | undefined> {
     const post = this.discussions.find((p) => p.id === postId);
-
     if (!post) return undefined;
 
-    const hasLiked = post.liked_by_user_ids.includes(userId);
+    const opKey = `${postId}:${userId}`;
+    if (this.likeInFlight.has(opKey)) return post;
+    this.likeInFlight.add(opKey);
 
-    if (hasLiked) {
-      post.liked_by_user_ids = post.liked_by_user_ids.filter(
-        (id) => id !== userId,
-      );
+    const prevLiked = [...post.liked_by_user_ids];
+    const prevCount = post.likes_count;
+    const hasLiked = prevLiked.includes(userId);
 
-      post.likes_count = Math.max(0, post.likes_count - 1);
-    } else {
-      post.liked_by_user_ids.push(userId);
-
-      post.likes_count += 1;
-    }
-
+    // Optimistic update
+    post.liked_by_user_ids = hasLiked
+      ? prevLiked.filter((id) => id !== userId)
+      : [...prevLiked, userId];
+    post.likes_count = hasLiked ? Math.max(0, prevCount - 1) : prevCount + 1;
     this.saveToStorage("discussions", this.discussions);
+    this.notifySubscribers();
 
-    return post;
+    try {
+      if (isLiveSupabaseConfigured) {
+        const { data, error } = await supabase.rpc("toggle_discussion_like", {
+          p_post_id: ensureUuid(postId),
+        });
+
+        if (error) {
+          throw new Error(error.message);
+        }
+
+        if (data && typeof data === "object") {
+          const result = data as { likes_count?: number; liked_by?: string[] };
+          if (Array.isArray(result.liked_by)) {
+            post.liked_by_user_ids = result.liked_by;
+          }
+          if (typeof result.likes_count === "number") {
+            post.likes_count = result.likes_count;
+          }
+          this.saveToStorage("discussions", this.discussions);
+          this.notifySubscribers();
+        }
+      }
+      return post;
+    } catch (err) {
+      // Roll back optimistic mutation on failure
+      post.liked_by_user_ids = prevLiked;
+      post.likes_count = prevCount;
+      this.saveToStorage("discussions", this.discussions);
+      this.notifySubscribers();
+      throw err;
+    } finally {
+      this.likeInFlight.delete(opKey);
+    }
   }
 
   public async addDiscussionReply(
     reply: Partial<DiscussionReply>,
   ): Promise<DiscussionReply> {
-    const authorId = reply.author_id
-      ? ensureUuid(reply.author_id)
-      : this.currentUser?.id
-        ? ensureUuid(this.currentUser.id)
-        : "6c1e1aca-b160-42e0-83db-8bc804b6e69b";
+    const cleanContent = (reply.content || "").trim();
+    if (!cleanContent) {
+      throw new Error("Reply content cannot be empty.");
+    }
 
+    const rawAuthorId = reply.author_id || this.currentUser?.id || "";
+    const dedupeSig = `${reply.post_id}:${rawAuthorId}:${cleanContent}`;
+    if (this.replyInFlight.has(dedupeSig)) {
+      throw new Error("Reply submission already in progress.");
+    }
+    this.replyInFlight.add(dedupeSig);
+
+    const authorId = rawAuthorId ? ensureUuid(rawAuthorId) : ensureUuid(this.currentUser?.id);
     const postUid = reply.post_id ? ensureUuid(reply.post_id) : null;
+    const meta = this.resolveAuthorMeta(
+      rawAuthorId,
+      null,
+      reply.author_name || "Community Member",
+      reply.author_role || "student",
+    );
 
-    let newReply: DiscussionReply = {
+    const newReply: DiscussionReply = {
       id: `rep-${Date.now()}`,
-
       post_id: reply.post_id || "",
-
-      author_id: reply.author_id || this.currentUser?.id || "usr-student-1",
-
-      author_name: reply.author_name || this.currentUser?.full_name || "Member",
-
-      author_role: reply.author_role || this.currentUser?.role || "student",
-
-      author_avatar: reply.author_avatar || this.currentUser?.avatar_url,
-
-      content: reply.content || "",
-
+      author_id: rawAuthorId || authorId,
+      author_name: reply.author_name || meta.name,
+      author_role: reply.author_role || meta.role,
+      author_avatar: reply.author_avatar || meta.avatar,
+      content: cleanContent,
       created_at: new Date().toISOString(),
     };
 
-    if (isLiveSupabaseConfigured && postUid) {
-      try {
+    try {
+      if (isLiveSupabaseConfigured && postUid) {
         const { data, error } = await supabase
           .from("discussion_replies")
           .insert({
@@ -8589,31 +8927,32 @@ class DataService {
           .select()
           .single();
 
-        if (!error && data) {
-          newReply.id = data.id;
-
-          newReply.created_at = data.created_at;
+        if (error || !data) {
+          console.error("addDiscussionReply supabase error:", error);
+          throw new Error(error?.message || "Failed to save reply to database.");
         }
-      } catch (err) {
-        console.warn("addDiscussionReply supabase error:", err);
+
+        newReply.id = data.id;
+        newReply.created_at = data.created_at;
       }
-    }
 
-    this.discussionReplies.push(newReply);
+      if (!this.discussionReplies.some((r) => r.id === newReply.id)) {
+        this.discussionReplies.push(newReply);
+      }
 
-    const post = this.discussions.find((p) => p.id === reply.post_id);
-
-    if (post) {
-      post.replies_count = (post.replies_count || 0) + 1;
+      const actualCount = this.discussionReplies.filter((r) => r.post_id === reply.post_id).length;
+      this.discussions = this.discussions.map((p) =>
+        p.id === reply.post_id ? { ...p, replies_count: actualCount } : p,
+      );
 
       this.saveToStorage("discussions", this.discussions);
+      this.saveToStorage("discussionReplies", this.discussionReplies);
+      this.notifySubscribers();
+
+      return newReply;
+    } finally {
+      this.replyInFlight.delete(dedupeSig);
     }
-
-    this.saveToStorage("discussionReplies", this.discussionReplies);
-
-    this.notifySubscribers();
-
-    return newReply;
   }
 
   // --- Request a Mentor (Private Channel) ---
@@ -8731,22 +9070,22 @@ class DataService {
     }
 
     this.mentorRequests.unshift(newReq);
-
     this.saveToStorage("mentorRequests", this.mentorRequests);
-
     this.notifySubscribers();
 
-    this.createNotification({
-      user_id: "6c1e1aca-b160-42e0-83db-8bc804b6e69b",
-
-      title: `New Mentor Request: ${newReq.doubt_title}`,
-
-      message: `${newReq.student_name} submitted a private doubt in ${newReq.course_title}.`,
-
-      type: "system",
-
-      link: "/admin/discussions",
-    });
+    if (!isLiveSupabaseConfigured) {
+      this.users
+        .filter((u) => u.role === "admin" || (u.role === "sub_admin" && (u.assigned_courses || []).includes(newReq.course_id)))
+        .forEach((staff) => {
+          void this.createNotification({
+            user_id: staff.id,
+            title: `New Mentor Request: ${newReq.doubt_title}`,
+            message: `${newReq.student_name} submitted a doubt in ${newReq.course_title}.`,
+            type: "mentor",
+            link: `/admin/discussions?tab=mentor_requests&request=${newReq.id}`,
+          });
+        });
+    }
 
     return newReq;
   }
@@ -8840,20 +9179,15 @@ class DataService {
     }
 
     this.saveToStorage("mentorRequests", this.mentorRequests);
-
     this.notifySubscribers();
 
-    if (newReply.author_role !== "student") {
-      this.createNotification({
+    if (!isLiveSupabaseConfigured && newReply.author_role !== "student") {
+      void this.createNotification({
         user_id: req.student_id,
-
         title: `Mentor Replied to your Doubt`,
-
         message: `${newReply.author_name} responded to "${req.doubt_title}".`,
-
-        type: "system",
-
-        link: "/student/discussion",
+        type: "mentor",
+        link: `/student/discussion?tab=mentor&request=${req.id}`,
       });
     }
 
@@ -9879,13 +10213,11 @@ class DataService {
   // --- Quizzes & Scheduler ---
 
   public checkQuizSchedules() {
-    const now = new Date().getTime();
-
+    const now = Date.now();
     let updated = false;
 
     this.quizzesList.forEach((q) => {
       const startTime = q.start_time ? new Date(q.start_time).getTime() : 0;
-
       const endTime = q.end_time ? new Date(q.end_time).getTime() : Infinity;
 
       let newStatus: "upcoming" | "active" | "closed" = q.status;
@@ -9899,24 +10231,20 @@ class DataService {
       }
 
       if (newStatus !== q.status) {
-        q.status = newStatus;
-
         updated = true;
-
-        if (isLiveSupabaseConfigured) {
-          supabase
-            .from("quizzes")
-            .update({ status: newStatus })
-            .eq("id", q.id)
-            .then(null, (err) => console.warn(err));
+        if (!isLiveSupabaseConfigured) {
+          q.status = newStatus;
         }
       }
     });
 
     if (updated) {
-      this.saveToStorage("quizzesList", this.quizzesList);
-
-      this.notifySubscribers();
+      if (isLiveSupabaseConfigured) {
+        void this.triggerDueServerReleases();
+      } else {
+        this.saveToStorage("quizzesList", this.quizzesList);
+        this.notifySubscribers();
+      }
     }
   }
 
@@ -9944,107 +10272,237 @@ class DataService {
   public parseBulkQuizText(rawText: string): QuizQuestionItem[] {
     if (!rawText || !rawText.trim()) return [];
 
+    const normalized = rawText.replace(/\r\n/g, "\n");
     const parsed: QuizQuestionItem[] = [];
 
-    // Split by questions (e.g., Q1., Q2., Question 1, etc.)
-
-    const blocks = rawText
+    // Split by questions only outside lines starting with question prefixes (e.g., Q1., Q2., Question 1:)
+    const blocks = normalized
       .split(/(?:^|\n)(?=(?:Q\d+[\.:]|Question\s*\d+[\.:]))/i)
       .filter((b) => b.trim());
 
     blocks.forEach((block, idx) => {
-      const lines = block
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean);
-
-      if (lines.length < 3) return;
+      const rawLines = block.split("\n");
+      if (rawLines.filter((l) => l.trim()).length < 3) return;
 
       let questionText = "";
+      let explicitCodeHeader = false;
+      let codeLangHint = "";
+      const fencedLines: string[] = [];
+      const preOptionLines: string[] = [];
+      let inFence = false;
+      let hasFencedBlock = false;
+      let inOptionsSection = false;
 
       const options: string[] = [];
-
       let correctAnswer = "A";
-
       let explanation = "";
+      let inExplanation = false;
 
-      lines.forEach((line) => {
-        // Check for question line
+      rawLines.forEach((rawLine) => {
+        const line = rawLine.replace(/\r$/, "");
+        const trimmed = line.trim();
 
-        const qMatch = line.match(/^(?:Q\d+[\.:]|Question\s*\d+[\.:])\s*(.+)/i);
-
-        if (qMatch) {
-          questionText = qMatch[1].trim();
-
+        // Preserve everything inside ```...``` verbatim (indentation, blank lines, quotes, symbols)
+        if (inFence) {
+          if (/^```\s*$/.test(trimmed)) {
+            inFence = false;
+            return;
+          }
+          fencedLines.push(line);
           return;
         }
 
-        // Check for option line (A. / B. / A) / B) etc.)
+        // Question header line
+        if (!questionText && !inOptionsSection) {
+          const qMatch = trimmed.match(/^(?:Q\d+[\.:]|Question\s*\d+[\.:])\s*(.*)$/i);
+          if (qMatch) {
+            questionText = qMatch[1].trim();
+            return;
+          }
+        }
 
-        const optMatch = line.match(/^([A-Da-d])[\.\)]\s*(.+)/);
+        // Opening fenced code block before options
+        if (!inOptionsSection) {
+          const fenceStart = trimmed.match(/^```([a-zA-Z0-9_+#-]*)\s*$/);
+          if (fenceStart) {
+            inFence = true;
+            hasFencedBlock = true;
+            if (fenceStart[1]) codeLangHint = fenceStart[1];
+            return;
+          }
 
+          // Optional explicit "Code:" / "Code Snippet (Python):" header
+          const codeHeaderMatch = trimmed.match(
+            /^(?:Code(?:\s*Snippet)?|Snippet)(?:\s*\(([a-zA-Z0-9_+#-]+)\))?\s*:\s*(.*)$/i,
+          );
+          if (codeHeaderMatch) {
+            explicitCodeHeader = true;
+            if (codeHeaderMatch[1]) codeLangHint = codeHeaderMatch[1];
+            if (codeHeaderMatch[2]) preOptionLines.push(codeHeaderMatch[2]);
+            return;
+          }
+
+          // Check optional "Language: Python" metadata line
+          const langMatch = trimmed.match(/^(?:Language|Lang)\s*:\s*([a-zA-Z0-9_+#-]+)$/i);
+          if (langMatch) {
+            codeLangHint = langMatch[1];
+            return;
+          }
+        }
+
+        // Option line (A. / B. / C) / D)) - requires whitespace after delimiter so "a.append()" isn't misread
+        const optMatch = line.match(/^ {0,2}([A-Da-d])[\.\)]\s+(.+)$/);
         if (optMatch) {
-          options.push(line.replace(/^[A-Da-d][\.\)]\s*/, ""));
-
+          inOptionsSection = true;
+          inExplanation = false;
+          options.push(optMatch[2].trim());
           return;
         }
 
-        // Check for correct answer
-
-        const ansMatch = line.match(
+        // Correct answer line
+        const ansMatch = trimmed.match(
           /^(?:Correct\s*Answer|Answer|Ans)[\.:]\s*([A-Da-d])/i,
         );
-
         if (ansMatch) {
+          inOptionsSection = true;
+          inExplanation = false;
           correctAnswer = ansMatch[1].toUpperCase();
-
           return;
         }
 
-        // Check for explanation
-
-        const expMatch = line.match(/^(?:Explanation|Exp)[\.:]\s*(.+)/i);
-
+        // Explanation line
+        const expMatch = trimmed.match(/^(?:Explanation|Exp)[\.:]\s*(.+)/i);
         if (expMatch) {
+          inOptionsSection = true;
+          inExplanation = true;
           explanation = expMatch[1].trim();
-
           return;
         }
 
-        // If questionText is not yet set
+        if (inExplanation) {
+          if (trimmed) {
+            explanation = explanation ? `${explanation}\n${trimmed}` : trimmed;
+          }
+          return;
+        }
 
-        if (!questionText && !line.startsWith("A.") && !line.startsWith("B.")) {
-          questionText = line;
+        // Anything before options (prose continuation or multi-line code)
+        if (!inOptionsSection) {
+          if (hasFencedBlock) {
+            // Trailing prose outside fence before options
+            if (trimmed) {
+              questionText = questionText ? `${questionText}\n${trimmed}` : trimmed;
+            }
+          } else {
+            preOptionLines.push(line);
+          }
         }
       });
+
+      const trimOuterBlankLines = (arr: string[]): string[] => {
+        let start = 0;
+        let end = arr.length - 1;
+        while (start <= end && !arr[start].trim()) start++;
+        while (end >= start && !arr[end].trim()) end--;
+        return arr.slice(start, end + 1);
+      };
+
+      let codeSnippet = "";
+      let codeLanguage = "";
+
+      if (hasFencedBlock) {
+        codeSnippet = trimOuterBlankLines(fencedLines).join("\n");
+      } else {
+        const bodyLines = trimOuterBlankLines(preOptionLines);
+        if (!questionText && bodyLines.length > 0 && !looksLikeCodeBlock(bodyLines[0])) {
+          questionText = bodyLines.shift()!.trim();
+        }
+        const cleanedBody = trimOuterBlankLines(bodyLines);
+        const joinedBody = cleanedBody.join("\n");
+        if (cleanedBody.length > 0 && (explicitCodeHeader || looksLikeCodeBlock(joinedBody))) {
+          codeSnippet = joinedBody;
+        } else if (cleanedBody.length > 0) {
+          const extraProse = cleanedBody.map((l) => l.trim()).filter(Boolean).join(" ");
+          questionText = [questionText, extraProse].filter(Boolean).join(" ");
+        }
+      }
+
+      if (!questionText && codeSnippet) {
+        questionText = "What will be the output of the following code?";
+      }
+
+      if (codeSnippet.trim()) {
+        codeLanguage = normalizeCodeLanguage(codeLangHint) || detectCodeLanguage(codeSnippet);
+      }
 
       if (questionText && options.length >= 2) {
         parsed.push({
           id: `qq-bulk-${Date.now()}-${idx + 1}`,
-
           quiz_id: "",
-
           question: questionText,
-
+          code_snippet: codeSnippet || undefined,
+          code_language: codeLanguage || undefined,
           options: options.slice(0, 4).map((opt, oIdx) => ({
             key: String.fromCharCode(65 + oIdx),
-
             text: opt,
           })),
-
           correct_answer: correctAnswer,
-
-          explanation:
-            explanation || `Correct answer is option ${correctAnswer}`,
-
+          explanation: explanation || `Correct answer is option ${correctAnswer}`,
           marks: 5,
-
           order_index: idx + 1,
         });
       }
     });
 
     return parsed;
+  }
+
+  private async persistQuizQuestionsToSupabase(
+    quizId: string,
+    questions: QuizQuestionItem[],
+    defaultMarks = 5,
+  ): Promise<void> {
+    if (!questions || questions.length === 0) return;
+
+    const qInserts = questions.map((q, idx) => {
+      const cleanedCode = q.code_snippet
+        ? q.code_snippet.replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "")
+        : "";
+      const hasCode = cleanedCode.trim().length > 0;
+      const resolvedLanguage = hasCode
+        ? normalizeCodeLanguage(q.code_language) || detectCodeLanguage(cleanedCode)
+        : null;
+
+      return {
+        quiz_id: quizId,
+        question: q.question,
+        code_snippet: hasCode ? cleanedCode : null,
+        code_language: resolvedLanguage,
+        options: q.options,
+        marks: q.marks || defaultMarks,
+        order_index: q.order_index || idx + 1,
+      };
+    });
+
+    const { data: insertedQuestions, error: insertErr } = await supabase
+      .from("quiz_questions")
+      .insert(qInserts)
+      .select();
+
+    if (insertErr) {
+      console.warn("[SkillNova Supabase] persistQuizQuestions note:", insertErr.message);
+      return;
+    }
+
+    if (insertedQuestions && insertedQuestions.length > 0) {
+      const answerInserts = insertedQuestions.map((iq: any, idx: number) => ({
+        question_id: iq.id,
+        correct_answer: questions[idx]?.correct_answer || "A",
+        explanation: questions[idx]?.explanation || "",
+      }));
+
+      await supabase.from("quiz_answer_keys").insert(answerInserts);
+    }
   }
 
   public async addQuiz(quizData: Partial<Quiz>): Promise<Quiz> {
@@ -10114,40 +10572,7 @@ class DataService {
 
         if (!qErr && qRecord) {
           newQuiz.id = qRecord.id;
-
-          if (questionsList.length > 0) {
-            const qInserts = questionsList.map((q) => ({
-              quiz_id: qRecord.id,
-
-              question: q.question,
-
-              options: q.options,
-
-              marks: q.marks || 1,
-
-              order_index: q.order_index || 1,
-            }));
-
-            const { data: insertedQuestions } = await supabase
-              .from("quiz_questions")
-              .insert(qInserts)
-              .select();
-
-            if (insertedQuestions && insertedQuestions.length > 0) {
-              const answerInserts = insertedQuestions.map(
-                (iq: any, idx: number) => ({
-                  question_id: iq.id,
-
-                  correct_answer: questionsList[idx]?.correct_answer || "A",
-
-                  explanation: questionsList[idx]?.explanation || "",
-                }),
-              );
-
-              await supabase.from("quiz_answer_keys").insert(answerInserts);
-            }
-          }
-
+          await this.persistQuizQuestionsToSupabase(qRecord.id, questionsList, 1);
           this.saveToStorage("quizzesList", this.quizzesList);
         } else if (qErr) {
           console.warn("[SkillNova Supabase] addQuiz note:", qErr.message);
@@ -10237,36 +10662,11 @@ class DataService {
             .delete()
             .eq("quiz_id", targetId);
 
-          const qInserts = updates.questions.map((q, idx) => ({
-            quiz_id: targetId,
-
-            question: q.question,
-
-            options: q.options,
-
-            marks: q.marks || 5,
-
+          const normalizedQuestions = updates.questions.map((q, idx) => ({
+            ...q,
             order_index: idx + 1,
           }));
-
-          const { data: insertedQuestions } = await supabase
-            .from("quiz_questions")
-            .insert(qInserts)
-            .select();
-
-          if (insertedQuestions && insertedQuestions.length > 0) {
-            const answerInserts = insertedQuestions.map(
-              (iq: any, idx: number) => ({
-                question_id: iq.id,
-
-                correct_answer: updates.questions![idx]?.correct_answer || "A",
-
-                explanation: updates.questions![idx]?.explanation || "",
-              }),
-            );
-
-            await supabase.from("quiz_answer_keys").insert(answerInserts);
-          }
+          await this.persistQuizQuestionsToSupabase(targetId, normalizedQuestions, 5);
         }
       } catch (err) {
         console.warn("Supabase updateQuiz error:", err);
@@ -10969,45 +11369,35 @@ class DataService {
   }
 
   public checkScheduledPdfReleases() {
+    if (isLiveSupabaseConfigured) {
+      const nowMs = Date.now();
+      const anyDue = this.pdfAllocations.some(
+        (alloc) =>
+          alloc.release_status === "scheduled" &&
+          alloc.scheduled_release_at &&
+          new Date(alloc.scheduled_release_at).getTime() <= nowMs,
+      );
+      if (anyDue) {
+        void this.triggerDueServerReleases();
+      }
+      return;
+    }
+
     const now = new Date();
-
     let hasChanges = false;
-
     this.pdfAllocations.forEach((alloc) => {
       if (alloc.release_status === "scheduled" && alloc.scheduled_release_at) {
         const releaseTime = new Date(alloc.scheduled_release_at);
-
         if (releaseTime <= now) {
           alloc.release_status = "released";
-
           alloc.released_at = now.toISOString();
-
           alloc.released_by = alloc.released_by || "Auto Scheduler";
-
           hasChanges = true;
-
-          if (isLiveSupabaseConfigured) {
-            supabase
-              .from("pdf_page_allocations")
-              .update({
-                release_status: "released",
-
-                released_at: alloc.released_at,
-
-                released_by: alloc.released_by,
-
-                updated_at: now.toISOString(),
-              })
-              .eq("id", alloc.id)
-              .then(null, (err) => console.warn(err));
-          }
         }
       }
     });
-
     if (hasChanges) {
       this.saveToStorage("pdfAllocations", this.pdfAllocations);
-
       this.notifySubscribers();
     }
   }

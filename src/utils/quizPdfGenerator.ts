@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { Quiz, QuizQuestionItem } from '../types';
+import { extractQuestionAndCode } from './quizCodeUtils';
 
 export interface GeneratedPdfResult {
   doc: jsPDF;
@@ -149,11 +150,27 @@ export function generateQuizPdf(quiz: Quiz): GeneratedPdfResult {
     const marksText = `(${q.marks || 1} Mark${(q.marks || 1) > 1 ? 's' : ''})`;
 
     // Compute estimated height for question block to avoid awkward cutoffs
+    const { questionText, code, language } = extractQuestionAndCode(
+      q.question,
+      q.code_snippet,
+      q.code_language
+    );
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    const qHeader = `Q${qNum}. ${q.question}`;
+    const qHeader = `Q${qNum}. ${questionText}`;
     const qLines = doc.splitTextToSize(qHeader, contentWidth - 25);
     const qHeaderHeight = qLines.length * 5 + 3;
+
+    let codeLines: string[] = [];
+    let codeBlockHeight = 0;
+    if (code) {
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8.5);
+      codeLines = code.split('\n').flatMap(line =>
+        line.length === 0 ? [' '] : doc.splitTextToSize(line, contentWidth - 10)
+      );
+      codeBlockHeight = codeLines.length * 4 + 8;
+    }
 
     // Options height
     const options = q.options || [];
@@ -174,7 +191,7 @@ export function generateQuizPdf(quiz: Quiz): GeneratedPdfResult {
       explanationHeight = explLines.length * 4.2 + 8;
     }
 
-    const totalQuestionBlockHeight = qHeaderHeight + optionsHeight + explanationHeight + 8;
+    const totalQuestionBlockHeight = qHeaderHeight + codeBlockHeight + optionsHeight + explanationHeight + 8;
 
     // Check if new page is needed before printing question
     if (currentY + totalQuestionBlockHeight > pageHeight - marginBottom) {
@@ -195,6 +212,29 @@ export function generateQuizPdf(quiz: Quiz): GeneratedPdfResult {
     doc.text(marksText, pageWidth - marginRight, currentY, { align: 'right' });
 
     currentY += qHeaderHeight;
+
+    // Render Code Snippet block if present
+    if (codeLines.length > 0) {
+      doc.saveGraphicsState();
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(marginLeft, currentY - 3, contentWidth, codeBlockHeight - 2, 1.5, 1.5, 'FD');
+
+      if (language) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(71, 85, 105);
+        doc.text(language.toUpperCase(), marginLeft + 3, currentY + 1);
+      }
+
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(codeLines, marginLeft + 3, currentY + 5);
+      doc.restoreGraphicsState();
+      currentY += codeBlockHeight;
+    }
 
     // Render Answer Options
     const rawCorrect = (q.correct_answer || '').trim().toUpperCase();

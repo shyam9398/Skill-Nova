@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 import { useAuth } from '../../context/AuthContext';
+import { QuizCodeBlock } from '../../components/quizzes/QuizCodeBlock';
 import type { Quiz, QuizQuestionItem, Course } from '../../types';
 
 const SAMPLE_BULK_INPUT = `Q1. What is Python?
@@ -253,6 +254,8 @@ export const AdminQuizManagementPage: React.FC = () => {
       id: `qq-custom-${Date.now()}`,
       quiz_id: '',
       question: 'New Question Text',
+      code_snippet: '',
+      code_language: 'Python',
       options: [
         { key: 'A', text: 'Option A' },
         { key: 'B', text: 'Option B' },
@@ -641,6 +644,46 @@ export const AdminQuizManagementPage: React.FC = () => {
                           onChange={e => handleUpdateQuestion(qIdx, { question: e.target.value })}
                           className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#070C18] border border-slate-300 dark:border-white/10 text-slate-900 dark:text-white text-xs outline-none focus:border-[#00A3FF]"
                         />
+
+                        {/* Optional Code Snippet & Language */}
+                        <div className="space-y-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-[#070C18]/70 p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-[#9BAAC2] font-mono">
+                              Code Snippet (optional, preserves indentation)
+                            </span>
+                            <select
+                              aria-label={`Code language for Question ${qIdx + 1}`}
+                              value={q.code_language || ''}
+                              onChange={e => handleUpdateQuestion(qIdx, { code_language: e.target.value })}
+                              className="px-2 py-1 rounded-md bg-slate-50 dark:bg-[#101A2D] border border-slate-300 dark:border-white/10 text-[11px] font-mono text-slate-800 dark:text-white outline-none focus:border-[#00A3FF]"
+                            >
+                              <option value="">Auto-detect</option>
+                              <option value="Python">Python</option>
+                              <option value="JavaScript">JavaScript</option>
+                              <option value="TypeScript">TypeScript</option>
+                              <option value="SQL">SQL</option>
+                              <option value="Java">Java</option>
+                              <option value="C++">C++</option>
+                              <option value="Code">Plain Code</option>
+                            </select>
+                          </div>
+                          <textarea
+                            rows={4}
+                            aria-label={`Code snippet for Question ${qIdx + 1}`}
+                            value={q.code_snippet || ''}
+                            onChange={e => handleUpdateQuestion(qIdx, { code_snippet: e.target.value })}
+                            placeholder={'# Optional formatted code snippet\nattendance = 85\nif attendance >= 75:\n    print("Allowed")'}
+                            spellCheck={false}
+                            className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#050A14] border border-slate-300 dark:border-white/10 text-slate-900 dark:text-slate-100 text-xs font-mono leading-relaxed whitespace-pre overflow-x-auto outline-none focus:border-[#00A3FF]"
+                          />
+                          {q.code_snippet && q.code_snippet.trim().length > 0 && (
+                            <QuizCodeBlock
+                              code={q.code_snippet}
+                              language={q.code_language}
+                              compact
+                            />
+                          )}
+                        </div>
 
                         {/* Options */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

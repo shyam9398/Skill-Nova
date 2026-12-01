@@ -8,7 +8,8 @@ import {
   Minimize, 
   RotateCcw, 
   Film,
-  Sparkles
+  Sparkles,
+  AlertCircle
 } from 'lucide-react';
 import { dataService } from '../../services/dataService';
 
@@ -39,10 +40,24 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
+  const [mediaLoadError, setMediaLoadError] = useState(false);
   const controlsTimeoutRef = useRef<number | null>(null);
   const hasRecordedActivityRef = useRef<boolean>(false);
 
   const cleanUrl = (url || '').trim();
+
+  useEffect(() => {
+    setMediaLoadError(false);
+  }, [cleanUrl]);
+
+  const isHttpUrl = (val: string): boolean => {
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  };
 
   const recordViewingActivity = () => {
     if (hasRecordedActivityRef.current || !cleanUrl) return;
@@ -60,10 +75,13 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
   };
 
   // Determine source type
-  const isDirectVideo = /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(cleanUrl) || cleanUrl.startsWith('blob:') || cleanUrl.startsWith('data:');
-  const isYouTube = cleanUrl.includes('youtube.com') || cleanUrl.includes('youtu.be');
-  const isGoogleDrive = cleanUrl.includes('drive.google.com') || cleanUrl.includes('docs.google.com');
-  const isVimeo = cleanUrl.includes('vimeo.com');
+  const isDirectVideo =
+    (/\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(cleanUrl) && isHttpUrl(cleanUrl)) ||
+    cleanUrl.startsWith('blob:') ||
+    cleanUrl.startsWith('data:video/');
+  const isYouTube = isHttpUrl(cleanUrl) && (cleanUrl.includes('youtube.com') || cleanUrl.includes('youtu.be'));
+  const isGoogleDrive = isHttpUrl(cleanUrl) && (cleanUrl.includes('drive.google.com') || cleanUrl.includes('docs.google.com'));
+  const isVimeo = isHttpUrl(cleanUrl) && cleanUrl.includes('vimeo.com');
 
   // For iframe embeds (YouTube / Drive / Vimeo), automatically record after 15s of interaction
   useEffect(() => {
@@ -125,6 +143,16 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
       return rawUrl;
     }
   };
+
+  const youtubeEmbed = isYouTube ? getYouTubeEmbedUrl(cleanUrl) : '';
+  const hasValidYouTube = Boolean(youtubeEmbed && youtubeEmbed.includes('embed/'));
+  const vimeoEmbed = isVimeo ? getVimeoEmbedUrl(cleanUrl) : '';
+  const hasValidVimeo = Boolean(vimeoEmbed && vimeoEmbed.includes('player.vimeo.com/video/'));
+  const hasValidGenericUrl = isHttpUrl(cleanUrl);
+  const canRenderVideo =
+    !mediaLoadError &&
+    Boolean(cleanUrl) &&
+    (isDirectVideo || (isYouTube && hasValidYouTube) || isGoogleDrive || (isVimeo && hasValidVimeo) || (!isYouTube && !isVimeo && hasValidGenericUrl));
 
   // HTML5 controls handling
   const togglePlay = () => {
@@ -225,7 +253,21 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
       style={{ aspectRatio: '16/9' }}
     >
       {/* DIRECT MP4 / HTML5 VIDEO PLAYER */}
-      {isDirectVideo ? (
+      {!canRenderVideo ? (
+        <div className="video-inner-frame absolute inset-0 w-full h-full bg-[#050811] flex flex-col items-center justify-center p-6 text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+            <AlertCircle className="w-7 h-7" />
+          </div>
+          <div className="max-w-md space-y-1">
+            <h4 className="text-sm font-bold text-white">{title || 'Video Lecture'}</h4>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {cleanUrl
+                ? 'This video URL is invalid or could not be loaded for playback.'
+                : 'No video URL has been configured for this resource yet.'}
+            </p>
+          </div>
+        </div>
+      ) : isDirectVideo ? (
         <>
           <video
             ref={videoRef}
@@ -237,6 +279,7 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
             onClick={togglePlay}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
+            onError={() => setMediaLoadError(true)}
             onTimeUpdate={handleTimeUpdate}
             onLoadedMetadata={handleLoadedMetadata}
             onEnded={() => {
@@ -423,7 +466,7 @@ export const EmbeddedVideoPlayer: React.FC<EmbeddedVideoPlayerProps> = ({
       )}
 
       {/* ONLY ONE screen size enlarge icon at the bottom of the video for iframe embeds */}
-      {!isDirectVideo && cleanUrl && (
+      {!isDirectVideo && canRenderVideo && (
         <div className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3 z-30 pointer-events-auto">
           <button
             type="button"

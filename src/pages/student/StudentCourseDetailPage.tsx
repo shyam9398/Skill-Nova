@@ -133,10 +133,67 @@ export const StudentCourseDetailPage: React.FC = () => {
   const getModuleResources = (modId: string) => {
     const modTopics = allTopics.filter(t => t.module_id === modId);
 
-    // 1. Videos
-    const videos = modTopics.filter(t =>
-      t.recording_url || t.recording_link || t.resource_type === 'video' || t.resource_type === 'drive_video'
+    // 1. Videos (public.learning_resources where resource_type = 'video' + legacy topics fallback)
+    const lrVideos: Topic[] = dataService
+      .getLearningResources(course?.id, modId)
+      .filter((lr) => {
+        const rt = (lr.resource_type || '').toLowerCase();
+        return rt === 'video' || rt === 'drive_video';
+      })
+      .map((lr) => ({
+        id: lr.id,
+        module_id: modId,
+        course_id: lr.course_id,
+        title: lr.title,
+        description:
+          (lr.content && typeof lr.content === 'object' ? lr.content.description : '') ||
+          'Course video lecture.',
+        class_date:
+          (lr.content && typeof lr.content === 'object' ? lr.content.class_date : '') ||
+          (lr.published_at ? new Date(lr.published_at).toISOString().split('T')[0] : ''),
+        order_index: 0,
+        recording_url: lr.url,
+        recording_link: lr.url,
+        drive_video_url: lr.url,
+        resource_type: lr.resource_type,
+        is_published: true,
+        release_status: lr.release_status as any,
+        scheduled_release_at: lr.scheduled_release_at,
+        released_at: lr.released_at,
+        published_at: lr.published_at,
+        has_recording: true,
+        has_notes: false,
+        has_quiz: false,
+        has_flashcards: false,
+        created_at: lr.created_at || new Date().toISOString(),
+      }));
+
+    const topicVideos = modTopics.filter(
+      (t) =>
+        t.recording_url ||
+        t.recording_link ||
+        t.resource_type === 'video' ||
+        t.resource_type === 'drive_video',
     );
+
+    const seenVideoIds = new Set<string>();
+    const seenVideoSigs = new Set<string>();
+    const videos = [...lrVideos, ...topicVideos]
+      .filter((v) => {
+        if (!v.id || seenVideoIds.has(v.id)) return false;
+        const urlSig = (v.recording_url || v.recording_link || '').trim().toLowerCase();
+        const titleSig = (v.title || '').trim().toLowerCase();
+        const sig = `${titleSig}::${urlSig}`;
+        if (urlSig && seenVideoSigs.has(sig)) return false;
+        seenVideoIds.add(v.id);
+        if (urlSig) seenVideoSigs.add(sig);
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          new Date(a.created_at || a.published_at || 0).getTime() -
+          new Date(b.created_at || b.published_at || 0).getTime(),
+      );
 
     // 2. PPT Presentations (Strict deduplication by URL and title to prevent double-display; exclude legacy mock PPTs)
     const lrPpts = dataService.getLearningResources(course?.id, modId)

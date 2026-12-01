@@ -6267,11 +6267,14 @@ class DataService {
 
   // --- Notes & Learning Resources (public.learning_resources) ---
 
-  public classifyLearningResource(r: DbLearningResource): 'ppt' | 'notes' | 'interview' | 'flashcards' {
+  public classifyLearningResource(r: DbLearningResource): 'ppt' | 'notes' | 'interview' | 'flashcards' | 'video' {
     const rt = (r.resource_type || '').toLowerCase();
     const title = (r.title || '').trim();
     const url = (r.url || '').trim();
 
+    if (rt === 'video' || rt === 'drive_video') {
+      return 'video';
+    }
     if (rt === 'presentation' || rt === 'ppt') {
       return 'ppt';
     }
@@ -9205,18 +9208,20 @@ class DataService {
 
       const key = `lr-${lr.id}`;
       if (!announcementsMap.has(key)) {
-        const linkType = category === 'ppt' ? 'ppt' : category === 'interview' ? 'interview' : category === 'flashcards' ? 'flashcards' : 'notes';
+        const linkType = category === 'video' ? 'videos' : category === 'ppt' ? 'ppt' : category === 'interview' ? 'interview' : category === 'flashcards' ? 'flashcards' : 'notes';
         announcementsMap.set(key, {
           id: key,
-          type: category === 'ppt' ? 'ppt' : category === 'interview' ? 'interview' : 'notes',
+          type: category === 'video' ? 'video' : category === 'ppt' ? 'ppt' : category === 'interview' ? 'interview' : 'notes',
           title:
-            category === 'ppt'
-              ? `📊 ${prefix}${cleanTitle} PPT has been released.`
-              : category === 'interview'
-                ? `💡 ${prefix}${cleanTitle} Interview Questions have been published.`
-                : category === 'flashcards'
-                  ? `🃏 ${prefix}${cleanTitle} Flashcards have been published.`
-                  : `📄 ${prefix}${cleanTitle} Notes & Documents are now available.`,
+            category === 'video'
+              ? `🎬 ${prefix}${cleanTitle} Video has been released.`
+              : category === 'ppt'
+                ? `📊 ${prefix}${cleanTitle} PPT has been released.`
+                : category === 'interview'
+                  ? `💡 ${prefix}${cleanTitle} Interview Questions have been published.`
+                  : category === 'flashcards'
+                    ? `🃏 ${prefix}${cleanTitle} Flashcards have been published.`
+                    : `📄 ${prefix}${cleanTitle} Notes & Documents are now available.`,
           course_id: lr.course_id,
           course_title: courseTitle,
           module_id: modId,
@@ -9836,6 +9841,7 @@ class DataService {
       const course = r.course_id ? this.getCourseById(r.course_id) : undefined;
       const isHeld = r.release_status === 'held' || r.release_status === 'hold' || r.release_status === 'on_hold';
       const cat = this.classifyLearningResource(r);
+      const isVideo = cat === 'video';
       const isPpt = cat === 'ppt';
       const isFc = cat === 'flashcards';
       const isIq = cat === 'interview';
@@ -9845,18 +9851,19 @@ class DataService {
         topicId: r.topic_id || r.id,
         courseId: r.course_id || '',
         courseName: course?.title || "SkillNova Course",
-        topicTitle: r.title || (isPpt ? "Presentation Slides" : isFc ? "Flashcards" : isIq ? "Interview Questions" : "Learning Document"),
-        description: isHeld ? "Resource is currently on hold." : (isPpt ? "Course presentation slides." : isFc ? "Interactive flashcards." : isIq ? "Interview preparation questions." : "Comprehensive notes and curriculum documents."),
+        topicTitle: r.title || (isVideo ? "Video Lecture" : isPpt ? "Presentation Slides" : isFc ? "Flashcards" : isIq ? "Interview Questions" : "Learning Document"),
+        description: isHeld ? "Resource is currently on hold." : (isVideo ? "In-platform video lecture recording." : isPpt ? "Course presentation slides." : isFc ? "Interactive flashcards." : isIq ? "Interview preparation questions." : "Comprehensive notes and curriculum documents."),
         publishedAt: r.published_at ? new Date(r.published_at).toLocaleDateString() : (r.created_at ? new Date(r.created_at).toLocaleDateString() : "Today"),
         scheduledAt: r.scheduled_release_at,
         releaseStatus: r.release_status || "published",
-        driveNotesUrl: (!isHeld && !isPpt && !isFc) ? r.url : undefined,
+        recordingUrl: (!isHeld && isVideo) ? r.url : undefined,
+        driveNotesUrl: (!isHeld && !isVideo && !isPpt && !isFc) ? r.url : undefined,
         pdfUrl: (!isHeld && r.resource_type === 'pdf') ? r.url : undefined,
         pptUrl: (!isHeld && isPpt) ? r.url : undefined,
-        hasNotes: !isPpt && !isFc && !isIq,
-        hasRecording: false,
+        hasNotes: !isVideo && !isPpt && !isFc && !isIq,
+        hasRecording: isVideo,
         hasPpt: isPpt,
-        resourceType: isPpt ? 'ppt' : isFc ? 'flashcards' : isIq ? 'interview' : (r.resource_type || 'notes'),
+        resourceType: isVideo ? 'video' : isPpt ? 'ppt' : isFc ? 'flashcards' : isIq ? 'interview' : (r.resource_type || 'notes'),
         isHeld,
       };
     });

@@ -211,6 +211,7 @@ export interface DbLearningResource {
   release_status?: 'released' | 'held' | 'hold' | 'on_hold' | 'scheduled' | 'published' | 'pending' | 'draft';
   scheduled_release_at?: string;
   released_at?: string;
+  content?: Record<string, any> | null;
   created_at?: string;
   updated_at?: string;
 }

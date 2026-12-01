@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import {
   ArrowLeft, Layers, Video, FileText, Sparkles,
   CheckCircle2, Clock, Play, ExternalLink,
@@ -15,12 +15,14 @@ import type { Topic, Presentation, CourseModule, CourseSubModule, Flashcard, Int
 
 export const StudentCourseDetailPage: React.FC = () => {
   const { courseId } = useParams<{ courseId: string }>();
+  const [searchParams] = useSearchParams();
 
   const [course, setCourse] = useState(() => dataService.getCourseById(courseId || ''));
   const [modules, setModules] = useState<CourseModule[]>(() => dataService.getModulesForCourse(courseId || ''));
   const [allTopics, setAllTopics] = useState<Topic[]>(() => dataService.getReleasedTopics(courseId || ''));
   const [allPresentations, setAllPresentations] = useState<Presentation[]>(() => dataService.getPresentations(courseId || ''));
   const [allFlashcards, setAllFlashcards] = useState<Flashcard[]>(() => dataService.getFlashcards(courseId || ''));
+  const [allInterviews, setAllInterviews] = useState<InterviewQuestion[]>(() => dataService.getInterviewQuestions(courseId || ''));
   const [, setSyncRevision] = useState(0);
 
   // Subscribe to realtime updates from Supabase
@@ -33,19 +35,28 @@ export const StudentCourseDetailPage: React.FC = () => {
     void dataService.syncFlashcardsFromSupabase();
     void dataService.syncInterviewQuestionsFromSupabase();
     void dataService.syncLearningResourcesFromSupabase();
-    const unsub = dataService.subscribe(() => {
+    const refresh = () => {
       setCourse(dataService.getCourseById(courseId || ''));
       setModules(dataService.getModulesForCourse(courseId || ''));
       setAllTopics(dataService.getReleasedTopics(courseId || ''));
       setAllPresentations(dataService.getPresentations(courseId || ''));
       setAllFlashcards(dataService.getFlashcards(courseId || ''));
+      setAllInterviews(dataService.getInterviewQuestions(courseId || ''));
       setSyncRevision((r) => r + 1);
-    });
-    return () => unsub();
+    };
+    const unsub = dataService.subscribe(refresh);
+    const timer = window.setInterval(() => {
+      dataService.checkScheduledReleases();
+      refresh();
+    }, 15000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
   }, [courseId]);
 
   // Selected Module State: 'all' or specific module ID
-  const [selectedModuleId, setSelectedModuleId] = useState<string>('all');
+  const [selectedModuleId, setSelectedModuleId] = useState<string>(() => searchParams.get('module') || 'all');
   const [isModuleDropdownOpen, setIsModuleDropdownOpen] = useState(false);
 
   // Expanded state for All Modules Accordions
@@ -53,7 +64,25 @@ export const StudentCourseDetailPage: React.FC = () => {
 
   // Dedicated Horizontal Resource Category Filter for specific module mode
   type ResourceCategory = 'all' | 'videos' | 'ppt' | 'notes' | 'interview' | 'flashcards';
-  const [activeCategory, setActiveCategory] = useState<ResourceCategory>('all');
+  const [activeCategory, setActiveCategory] = useState<ResourceCategory>(() => {
+    const t = (searchParams.get('type') || '').toLowerCase();
+    if (t === 'video' || t === 'videos') return 'videos';
+    if (t === 'ppt' || t === 'notes' || t === 'interview' || t === 'flashcards') return t;
+    return 'all';
+  });
+
+  useEffect(() => {
+    const modParam = searchParams.get('module');
+    const typeParam = (searchParams.get('type') || '').toLowerCase();
+    if (modParam) {
+      setSelectedModuleId(modParam);
+    }
+    if (typeParam === 'video' || typeParam === 'videos') {
+      setActiveCategory('videos');
+    } else if (typeParam === 'ppt' || typeParam === 'notes' || typeParam === 'interview' || typeParam === 'flashcards') {
+      setActiveCategory(typeParam as ResourceCategory);
+    }
+  }, [searchParams]);
 
   // Active in-page video
   const [activeVideoTopic, setActiveVideoTopic] = useState<Topic | null>(null);
@@ -178,20 +207,33 @@ export const StudentCourseDetailPage: React.FC = () => {
 
     const rawNotes = [...dbNotes, ...topicNotes];
     const seenNoteIds = new Set<string>();
-    const seenNoteUrls = new Set<string>();
     const notes = rawNotes
       .filter(n => {
         if (!n.id || n.id.startsWith('top-mock')) return false;
         if (seenNoteIds.has(n.id)) return false;
         seenNoteIds.add(n.id);
-        const url = (n.drive_notes_link || n.doc_url || n.pdf_url || '').trim().toLowerCase();
-        if (url && seenNoteUrls.has(url)) return false;
-        if (url) seenNoteUrls.add(url);
         return true;
       })
       .sort((a, b) => new Date((a as any).created_at || (a as any).published_at || 0).getTime() - new Date((b as any).created_at || (b as any).published_at || 0).getTime());
 
-    // 4. Interview Questions (Document / PDF Resource view from Supabase)
+    // 4. Interview Questions (public.interview_questions + learning_resources documents)
+    const tableInterviewDocs = allInterviews
+      .filter((iq) => iq.module_id === modId || (iq.topic_id && modTopics.some((t) => t.id === iq.topic_id)))
+      .map((iq) => ({
+        id: iq.id,
+        module_id: modId,
+        course_id: iq.course_id || course?.id,
+        title: iq.title || iq.topic_title || iq.question || 'Interview Reference Guide',
+        doc_url: iq.doc_url || iq.source_ref || (iq.model_answer?.startsWith('http') ? iq.model_answer : ''),
+        drive_notes_link: iq.doc_url || iq.source_ref || '',
+        pdf_url: iq.doc_url || iq.source_ref || '',
+        created_at: iq.created_at,
+        release_status: iq.release_status,
+        scheduled_release_at: iq.scheduled_release_at,
+        is_published: iq.is_published,
+      }))
+      .filter((d) => Boolean(d.doc_url));
+
     const dbInterviewDocs = dataService.getLearningResources(course?.id, modId)
       .filter(lr => dataService.classifyLearningResource(lr) === 'interview')
       .map(lr => ({
@@ -212,17 +254,13 @@ export const StudentCourseDetailPage: React.FC = () => {
       t.resource_type === 'interview' || t.resource_type === 'doc_questions'
     );
 
-    const rawInterviewDocs = [...dbInterviewDocs, ...topicInterviews];
+    const rawInterviewDocs = [...tableInterviewDocs, ...dbInterviewDocs, ...topicInterviews];
     const seenInterviewIds = new Set<string>();
-    const seenInterviewUrls = new Set<string>();
     const interviewDocs = rawInterviewDocs
       .filter(d => {
         if (!d.id) return false;
         if (seenInterviewIds.has(d.id)) return false;
         seenInterviewIds.add(d.id);
-        const url = (d.doc_url || d.drive_notes_link || d.pdf_url || (d as any).url || '').trim().toLowerCase();
-        if (url && seenInterviewUrls.has(url)) return false;
-        if (url) seenInterviewUrls.add(url);
         return true;
       })
       .sort((a, b) => new Date((a as any).created_at || 0).getTime() - new Date((b as any).created_at || 0).getTime());

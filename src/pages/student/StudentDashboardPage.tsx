@@ -69,7 +69,15 @@ export const StudentDashboardPage: React.FC = () => {
     });
     void dataService.syncHomepageFromSupabase();
 
-    return unsub;
+    const releaseTimer = window.setInterval(() => {
+      dataService.checkScheduledReleases();
+      load();
+    }, 15000);
+
+    return () => {
+      unsub();
+      window.clearInterval(releaseTimer);
+    };
   }, [currentUser, studentId]);
 
   // Real, Student-Specific Dynamic Calculations

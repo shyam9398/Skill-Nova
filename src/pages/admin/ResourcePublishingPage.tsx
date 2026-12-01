@@ -236,7 +236,7 @@ export const ResourcePublishingPage: React.FC = () => {
     let activeModId = selectedModuleIdRef.current;
 
     if (activeCourseId) {
-      if (selectedCourseId !== activeCourseId) {
+      if (selectedCourseIdRef.current !== activeCourseId) {
         setSelectedCourseId(activeCourseId);
         selectedCourseIdRef.current = activeCourseId;
       }
@@ -379,13 +379,10 @@ export const ResourcePublishingPage: React.FC = () => {
     });
 
     const lrIds = new Set(existingLearningResources.map(lr => lr.id));
-    const lrUrls = new Set(existingLearningResources.map(lr => (lr.url || '').toLowerCase()).filter(Boolean));
-    const lrTitles = new Set(existingLearningResources.map(lr => (lr.title || '').trim().toLowerCase()).filter(Boolean));
 
-    // 2. PPT Presentations (public.presentations table - deduplicated against learning_resources)
+    // 2. PPT Presentations (public.presentations table)
     existingPresentations.forEach(p => {
-      const pTitle = (p.title || '').trim().toLowerCase();
-      if (lrIds.has(p.id) || (p.ppt_url && lrUrls.has(p.ppt_url.toLowerCase())) || (pTitle && lrTitles.has(pTitle))) return;
+      if (lrIds.has(p.id)) return;
 
       let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
       if (p.release_status === 'scheduled' || (p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() > Date.now() && !p.is_published)) {
@@ -415,13 +412,9 @@ export const ResourcePublishingPage: React.FC = () => {
       });
     });
 
-    // 3. Topics (Video and other legacy topic-based resources, avoiding duplicate PPTs/Notes)
+    // 3. Topics (Video and legacy topic-based resources)
     existingResources.forEach(t => {
-      const tTitle = (t.title || '').trim().toLowerCase();
-      if (lrIds.has(t.id) || (t.ppt_url && lrUrls.has(t.ppt_url.toLowerCase())) || (t.drive_notes_link && lrUrls.has(t.drive_notes_link.toLowerCase()))) return;
-      if (t.resource_type === 'ppt' || t.ppt_url) {
-        if (lrTitles.has(tTitle) || existingPresentations.some(p => p.id === t.id || (p.title && p.title.trim().toLowerCase() === tTitle) || (p.ppt_url && t.ppt_url && p.ppt_url === t.ppt_url))) return;
-      }
+      if (t.title === '__module_resources_container__' || lrIds.has(t.id)) return;
       if (t.resource_type === 'topic' && !t.recording_link && !t.recording_url && !t.ppt_url && !t.drive_notes_link && !t.pdf_url) return;
 
       let cat: 'ppt' | 'notes' | 'interview' | 'video' = 'notes';
@@ -697,7 +690,7 @@ export const ResourcePublishingPage: React.FC = () => {
       setEditIqAnswer(iq.model_answer || iq.answer || '');
       setEditIqRole(iq.role_category || 'Full Stack Engineer');
       const isScheduled = iq.release_status === 'scheduled';
-      const isHeld = iq.release_status === 'held' || iq.release_status === 'hold';
+      const isHeld = iq.release_status === 'held' || iq.release_status === 'hold' || iq.release_status === 'on_hold' || iq.release_status === 'draft';
       const live = iq.release_status === 'released' || iq.release_status === 'published' || (iq.is_published !== false && !isHeld && !isScheduled);
       setEditIqReleaseAction(live ? 'release' : 'hold');
       if (iq.scheduled_release_at) {
@@ -795,8 +788,9 @@ export const ResourcePublishingPage: React.FC = () => {
         });
       } else if (item.sourceType === 'topic') {
         await dataService.updateTopic(item.id, {
-          release_status: newStatus,
+          release_status: newStatus === 'on_hold' ? 'held' : newStatus,
           is_published: newStatus === 'released',
+          scheduled_release_at: undefined,
           released_at: newStatus === 'released' ? nowIso : undefined
         });
       } else if (item.sourceType === 'flashcard') {
@@ -949,85 +943,29 @@ export const ResourcePublishingPage: React.FC = () => {
       const scheduledMs = new Date(`${scheduleDate}T${hourStr}:${minStr}:00+05:30`).getTime();
       if (isNaN(scheduledMs) || scheduledMs <= Date.now()) {
         setFeedback({ type: 'error', message: 'Scheduled release must be set to a future date and time in IST.' });
+        setIsSubmitting(false);
         return;
       }
       scheduledIso = new Date(scheduledMs).toISOString();
     }
 
-    // Resolve or automatically create valid topics.id UUID to satisfy foreign key constraint
-    let resolvedTopicId: string | undefined = undefined;
-    if (selectedTopicId && dataService.isValidUuid(selectedTopicId)) {
-      resolvedTopicId = selectedTopicId;
-    } else if (moduleTopics.length > 0 && dataService.isValidUuid(moduleTopics[0].id)) {
-      resolvedTopicId = moduleTopics[0].id;
-    } else {
-      try {
-        const defaultTopic = await dataService.addTopic({
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          title: topicTitle.trim() || `${selectedModule?.title || 'Curriculum'} Resources`,
-          resource_type: 'topic',
-          is_published: isReleased,
-          release_status: statusToSave === 'released' ? 'published' : statusToSave,
-        });
-        resolvedTopicId = defaultTopic.id;
-      } catch {
-        // Fallback
-      }
-    }
-
-    if (!resolvedTopicId || !dataService.isValidUuid(resolvedTopicId)) {
-      setFeedback({ type: 'error', message: 'A valid Topic is required. Please create or select a topic for this module.' });
-      return;
-    }
-
-    // Special case for flashcard creation (Multi-Card Deck stored in learning_resources)
+    // Special case for flashcard creation (persisted directly to public.flashcards table)
     if (selectedType === 'flashcards') {
-      if (isSubmitting) return;
       const validCards = flashcardItems.filter(f => f.question.trim() && f.answer.trim());
       if (validCards.length === 0) {
         setFeedback({ type: 'error', message: 'At least one Flashcard with Question and Answer is required.' });
+        setIsSubmitting(false);
         return;
       }
 
-      setIsSubmitting(true);
       try {
-        const cardTitle = topicTitle.trim()
-          ? (topicTitle.trim().startsWith('[Flashcards]') ? topicTitle.trim() : `[Flashcards] ${topicTitle.trim()}`)
-          : `[Flashcards] Deck (${validCards.length} Cards)`;
+        const cardTitle = topicTitle.trim() || `${selectedModule?.title || 'Curriculum'} Flashcards`;
 
-        const payload = {
-          type: 'flashcards',
-          version: 1,
-          title: cardTitle,
-          cards: validCards.map((c, idx) => ({
-            id: c.id || String(idx + 1),
-            question: c.question.trim(),
-            answer: c.answer.trim(),
-            difficulty: c.difficulty || 'medium',
-          })),
-        };
-        const dataUri = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload))}`;
-
-        // Primary permanent persistence: public.learning_resources table
-        await dataService.addLearningResource({
-          topic_id: resolvedTopicId,
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          title: cardTitle,
-          resource_type: 'document',
-          url: dataUri,
-          is_external: false,
-          release_status: statusToSave,
-          scheduled_release_at: scheduledIso,
-        });
-
-        // Also add each card to flashcards table for multi-table synchronization
         for (const card of validCards) {
           await dataService.addFlashcard({
             course_id: selectedCourseId,
             module_id: selectedModuleId,
-            topic_id: resolvedTopicId,
+            title: cardTitle,
             question: card.question.trim(),
             answer: card.answer.trim(),
             difficulty: card.difficulty,
@@ -1037,14 +975,13 @@ export const ResourcePublishingPage: React.FC = () => {
           });
         }
 
-        await dataService.syncLearningResourcesFromSupabase();
         await dataService.syncFlashcardsFromSupabase(true);
         setFlashcardItems([{ id: '1', question: '', answer: '', difficulty: 'medium' }]);
         setTopicTitle('');
         loadData();
         setFeedback({
           type: 'success',
-          message: `${validCards.length} Flashcard(s) saved permanently to Supabase in learning_resources! Status: ${
+          message: `${validCards.length} Flashcard(s) saved permanently to Supabase in flashcards! Status: ${
             isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
           }`,
         });
@@ -1057,13 +994,14 @@ export const ResourcePublishingPage: React.FC = () => {
       return;
     }
 
-    // Standard Topic / Document / Video / PPT Resource validation
+    // Standard Topic / Document / Video / PPT / Interview Resource validation
     if (!topicTitle.trim()) {
       setFeedback({ type: 'error', message: 'Resource Title is required.' });
+      setIsSubmitting(false);
       return;
     }
 
-    let payload: Partial<Topic> = {
+    const payload: Partial<Topic> & { allowSameTitle?: boolean } = {
       course_id: selectedCourseId,
       module_id: selectedModuleId,
       sub_module_id: selectedSubModuleId || undefined,
@@ -1074,15 +1012,15 @@ export const ResourcePublishingPage: React.FC = () => {
       curriculum_name: curriculumName,
       timezone: selectedTimezone,
       is_published: isReleased,
-      release_status: statusToSave === 'released' ? 'published' : statusToSave,
+      release_status: statusToSave === 'on_hold' ? 'held' : statusToSave,
       release_mode: isReleased ? 'immediate' : 'scheduled',
       scheduled_release_at: scheduledIso,
       released_at: isReleased ? new Date().toISOString() : undefined,
       published_at: isReleased ? new Date().toISOString() : undefined,
-      released_by: 'Administrator'
+      released_by: 'Administrator',
+      allowSameTitle: true,
     };
 
-    setIsSubmitting(true);
     try {
       if (selectedType === 'video') {
         const resolved = resolveResourceUrl(videoUrl, 'video');
@@ -1092,28 +1030,14 @@ export const ResourcePublishingPage: React.FC = () => {
         payload.has_recording = true;
         const createdTopic = await dataService.addTopic(payload);
 
-        // Centralize in public.learning_resources table with resource_type = 'video'
-        await dataService.addLearningResource({
-          topic_id: createdTopic.id || resolvedTopicId,
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          title: topicTitle.trim(),
-          resource_type: 'video',
-          url: videoUrl.trim(),
-          is_external: true,
-          release_status: statusToSave,
-          scheduled_release_at: scheduledIso,
-        });
-
         setVideoUrl('');
         setTopicTitle('');
         setTopicDesc('');
-        await dataService.syncLearningResourcesFromSupabase();
-        await dataService.syncTopicsFromSupabase();
+        await dataService.syncTopicsFromSupabase(true);
         loadData();
         setFeedback({
           type: 'success',
-          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase in learning_resources! Status: ${
+          message: `Video Lecture "${createdTopic.title}" saved permanently to Supabase in topics! Status: ${
             isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
           }`
         });
@@ -1141,15 +1065,16 @@ export const ResourcePublishingPage: React.FC = () => {
           return;
         }
 
-        // Primary persistence: public.learning_resources table with resource_type = 'presentation'
-        await dataService.addLearningResource({
-          topic_id: resolvedTopicId,
+        const savedPres = await dataService.addPresentation({
           course_id: selectedCourseId,
           module_id: selectedModuleId,
+          sub_module_id: selectedSubModuleId || undefined,
           title: topicTitle.trim(),
-          resource_type: 'presentation',
-          url: finalPptUrl,
-          is_external: !pptFile,
+          description: topicDesc.trim() || `${curriculumName} Presentation`,
+          original_file_path: originalPath || undefined,
+          ppt_url: finalPptUrl,
+          total_slides: parseInt(pptTotalSlides, 10) || 1,
+          is_published: isReleased,
           release_status: statusToSave,
           scheduled_release_at: scheduledIso,
         });
@@ -1158,12 +1083,11 @@ export const ResourcePublishingPage: React.FC = () => {
         setPptFile(null);
         setTopicTitle('');
         setTopicDesc('');
-        await dataService.syncLearningResourcesFromSupabase();
-        await dataService.syncPresentationsFromSupabase();
+        await dataService.syncPresentationsFromSupabase(true);
         loadData();
         setFeedback({
           type: 'success',
-          message: `Presentation "${topicTitle.trim()}" saved permanently to Supabase in learning_resources! Status: ${
+          message: `Presentation "${savedPres.title}" saved permanently to Supabase in presentations! Status: ${
             isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
           }`
         });
@@ -1193,8 +1117,9 @@ export const ResourcePublishingPage: React.FC = () => {
           return;
         }
 
+        const containerTopic = await dataService.ensureModuleContainerTopic(selectedCourseId, selectedModuleId);
         const savedNote = await dataService.addLearningResource({
-          topic_id: resolvedTopicId,
+          topic_id: containerTopic.id,
           course_id: selectedCourseId,
           module_id: selectedModuleId,
           title: topicTitle.trim(),
@@ -1202,6 +1127,10 @@ export const ResourcePublishingPage: React.FC = () => {
           url: finalNotesUrl,
           is_external: isExternal,
           file_size_bytes: fileSize,
+          content: {
+            description: topicDesc.trim(),
+            class_date: classDate,
+          },
           release_status: statusToSave,
           scheduled_release_at: scheduledIso,
         });
@@ -1210,7 +1139,7 @@ export const ResourcePublishingPage: React.FC = () => {
         setNotesFile(null);
         setTopicTitle('');
         setTopicDesc('');
-        await dataService.syncLearningResourcesFromSupabase();
+        await dataService.syncLearningResourcesFromSupabase(true);
         loadData();
         setFeedback({
           type: 'success',
@@ -1226,27 +1155,33 @@ export const ResourcePublishingPage: React.FC = () => {
           return;
         }
 
-        const iqDocTitle = topicTitle.trim().startsWith('[Interview Doc]') ? topicTitle.trim() : `[Interview Doc] ${topicTitle.trim()}`;
-        const savedIq = await dataService.addLearningResource({
-          topic_id: resolvedTopicId,
-          course_id: selectedCourseId,
-          module_id: selectedModuleId,
-          title: iqDocTitle,
-          resource_type: 'document',
-          url: interviewDocUrl.trim(),
-          is_external: true,
-          release_status: statusToSave,
-          scheduled_release_at: scheduledIso,
-        });
+        const savedIq = await dataService.addInterviewQuestion(
+          null,
+          topicTitle.trim(),
+          interviewDocUrl.trim(),
+          'Technical Interview Document',
+          [],
+          {
+            course_id: selectedCourseId,
+            module_id: selectedModuleId,
+            title: topicTitle.trim(),
+            description: topicDesc.trim(),
+            doc_url: interviewDocUrl.trim(),
+            source_ref: interviewDocUrl.trim(),
+            is_published: isReleased,
+            release_status: statusToSave,
+            scheduled_release_at: scheduledIso,
+          }
+        );
 
         setInterviewDocUrl('');
         setTopicTitle('');
         setTopicDesc('');
-        await dataService.syncLearningResourcesFromSupabase();
+        await dataService.syncInterviewQuestionsFromSupabase(true);
         loadData();
         setFeedback({
           type: 'success',
-          message: `Interview resource "${savedIq.title}" saved permanently to Supabase in learning_resources! Status: ${
+          message: `Interview resource "${savedIq.title || topicTitle.trim()}" saved permanently to Supabase in interview_questions! Status: ${
             isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
           }`
         });
@@ -3854,8 +3789,8 @@ export const ResourcePublishingPage: React.FC = () => {
                       published_at: isReleased ? (editingPresentation.published_at || new Date().toISOString()) : undefined,
                     });
 
-                    // Also check if this presentation exists in learning_resources
-                    const matchingLr = existingLearningResources.find(lr => lr.id === editingPresentation.id || (lr.url && editingPresentation.ppt_url && lr.url === editingPresentation.ppt_url));
+                    // Sync matching learning_resources row only when same UUID
+                    const matchingLr = existingLearningResources.find(lr => lr.id === editingPresentation.id);
                     if (matchingLr) {
                       await dataService.updateLearningResource(matchingLr.id, {
                         title: editPresTitle.trim(),

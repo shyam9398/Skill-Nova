@@ -11,6 +11,7 @@ import { SkillNovaPdfViewer } from './SkillNovaPdfViewer';
 interface SkillNovaDocumentViewerProps {
   url: string;
   title: string;
+  resourceId?: string;
   resourceType?: 'ppt' | 'notes' | 'interview' | 'pdf' | 'generic';
   startRange?: number;
   endRange?: number;
@@ -22,6 +23,7 @@ interface SkillNovaDocumentViewerProps {
 export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = ({
   url,
   title,
+  resourceId,
   resourceType = 'notes',
   startRange,
   endRange,
@@ -33,6 +35,18 @@ export const SkillNovaDocumentViewer: React.FC<SkillNovaDocumentViewerProps> = (
   const [loadError, setLoadError] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const hasRecordedActivityRef = useRef(false);
+
+  // If deleted or URL is missing, do not render anything (zero stale preview)
+  const isDeleted = Boolean(
+    resourceId &&
+    !dataService.getLearningResourceById(resourceId) &&
+    !dataService.getPresentationById(resourceId) &&
+    !dataService.getTopicById(resourceId)
+  );
+
+  if (!url || !url.trim() || isDeleted) {
+    return null;
+  }
 
   useEffect(() => {
     if (hasRecordedActivityRef.current || !url) return;

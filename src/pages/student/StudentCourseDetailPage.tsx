@@ -21,6 +21,7 @@ export const StudentCourseDetailPage: React.FC = () => {
   const [allTopics, setAllTopics] = useState<Topic[]>(() => dataService.getReleasedTopics(courseId || ''));
   const [allPresentations, setAllPresentations] = useState<Presentation[]>(() => dataService.getPresentations(courseId || ''));
   const [allFlashcards, setAllFlashcards] = useState<Flashcard[]>(() => dataService.getFlashcards(courseId || ''));
+  const [, setSyncRevision] = useState(0);
 
   // Subscribe to realtime updates from Supabase
   useEffect(() => {
@@ -38,6 +39,7 @@ export const StudentCourseDetailPage: React.FC = () => {
       setAllTopics(dataService.getReleasedTopics(courseId || ''));
       setAllPresentations(dataService.getPresentations(courseId || ''));
       setAllFlashcards(dataService.getFlashcards(courseId || ''));
+      setSyncRevision((r) => r + 1);
     });
     return () => unsub();
   }, [courseId]);
@@ -138,23 +140,16 @@ export const StudentCourseDetailPage: React.FC = () => {
       )
     );
 
-    const rawCombinedPpts = (modId === 'mod-fs-1')
-      ? [] // Explicitly removed mock PPT in module 1
-      : [...lrPpts, ...ppts, ...topicPpts];
-    const seenPptTitles = new Set<string>();
-    const seenPptUrls = new Set<string>();
+    const rawCombinedPpts = [...lrPpts, ...ppts, ...topicPpts];
     const seenPptIds = new Set<string>();
-    const deduplicatedPpts = rawCombinedPpts.filter(p => {
-      const titleKey = (p.title || '').trim().toLowerCase();
-      const urlKey = (p.ppt_url || '').trim().toLowerCase();
-      if (p.id && seenPptIds.has(p.id)) return false;
-      if (titleKey && seenPptTitles.has(titleKey)) return false;
-      if (urlKey && seenPptUrls.has(urlKey)) return false;
-      if (p.id) seenPptIds.add(p.id);
-      if (titleKey) seenPptTitles.add(titleKey);
-      if (urlKey) seenPptUrls.add(urlKey);
-      return true;
-    });
+    const deduplicatedPpts = rawCombinedPpts
+      .filter(p => {
+        if (!p.id || p.id.startsWith('pres-mock') || p.id.startsWith('top-fs-')) return false;
+        if (seenPptIds.has(p.id)) return false;
+        seenPptIds.add(p.id);
+        return true;
+      })
+      .sort((a, b) => new Date((a as any).created_at || 0).getTime() - new Date((b as any).created_at || 0).getTime());
 
     // 3. Notes & Documents (combining topic notes and learning_resources table)
     const topicNotes = modTopics.filter(t =>
@@ -176,15 +171,25 @@ export const StudentCourseDetailPage: React.FC = () => {
         resource_type: lr.resource_type,
         release_status: lr.release_status,
         scheduled_release_at: lr.scheduled_release_at,
+        created_at: lr.created_at,
+        published_at: lr.published_at,
         class_date: lr.published_at ? new Date(lr.published_at).toISOString().split('T')[0] : 'Today'
       }));
-    const seenNoteKeys = new Set<string>();
-    const notes = [...topicNotes, ...dbNotes].filter(n => {
-      const key = (n.drive_notes_link || n.doc_url || n.title || n.id).toLowerCase();
-      if (seenNoteKeys.has(key)) return false;
-      seenNoteKeys.add(key);
-      return true;
-    });
+
+    const rawNotes = [...dbNotes, ...topicNotes];
+    const seenNoteIds = new Set<string>();
+    const seenNoteUrls = new Set<string>();
+    const notes = rawNotes
+      .filter(n => {
+        if (!n.id || n.id.startsWith('top-mock')) return false;
+        if (seenNoteIds.has(n.id)) return false;
+        seenNoteIds.add(n.id);
+        const url = (n.drive_notes_link || n.doc_url || n.pdf_url || '').trim().toLowerCase();
+        if (url && seenNoteUrls.has(url)) return false;
+        if (url) seenNoteUrls.add(url);
+        return true;
+      })
+      .sort((a, b) => new Date((a as any).created_at || (a as any).published_at || 0).getTime() - new Date((b as any).created_at || (b as any).published_at || 0).getTime());
 
     // 4. Interview Questions (Document / PDF Resource view from Supabase)
     const dbInterviewDocs = dataService.getLearningResources(course?.id, modId)
@@ -197,6 +202,7 @@ export const StudentCourseDetailPage: React.FC = () => {
         doc_url: lr.url,
         drive_notes_link: lr.url,
         pdf_url: lr.url,
+        created_at: lr.created_at,
         release_status: lr.release_status,
         scheduled_release_at: lr.scheduled_release_at,
         is_published: lr.release_status === 'released' || lr.release_status === 'published' || (lr.release_status as any) === 'active',
@@ -207,13 +213,19 @@ export const StudentCourseDetailPage: React.FC = () => {
     );
 
     const rawInterviewDocs = [...dbInterviewDocs, ...topicInterviews];
-    const seenInterviewKeys = new Set<string>();
-    const interviewDocs = rawInterviewDocs.filter(d => {
-      const key = (d.doc_url || d.drive_notes_link || d.pdf_url || d.title || d.id).toLowerCase();
-      if (seenInterviewKeys.has(key)) return false;
-      seenInterviewKeys.add(key);
-      return true;
-    });
+    const seenInterviewIds = new Set<string>();
+    const seenInterviewUrls = new Set<string>();
+    const interviewDocs = rawInterviewDocs
+      .filter(d => {
+        if (!d.id) return false;
+        if (seenInterviewIds.has(d.id)) return false;
+        seenInterviewIds.add(d.id);
+        const url = (d.doc_url || d.drive_notes_link || d.pdf_url || (d as any).url || '').trim().toLowerCase();
+        if (url && seenInterviewUrls.has(url)) return false;
+        if (url) seenInterviewUrls.add(url);
+        return true;
+      })
+      .sort((a, b) => new Date((a as any).created_at || 0).getTime() - new Date((b as any).created_at || 0).getTime());
 
     // 5. Flashcards (Retrieved directly from Supabase for this module)
     const flashcards = dataService.getFlashcardsForModule(modId, course?.id);
@@ -633,7 +645,7 @@ export const StudentCourseDetailPage: React.FC = () => {
                               {res.interviews.map((iq: any) => (
                                 <SkillNovaDocumentViewer
                                   key={iq.id}
-                                  url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || ''}
+                                  url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || iq.url || ''}
                                   title={iq.title}
                                   resourceType="interview"
                                   startRange={iq.slide_start}
@@ -856,6 +868,7 @@ export const StudentCourseDetailPage: React.FC = () => {
                         return (
                           <SkillNovaDocumentViewer
                             key={n.id}
+                            resourceId={n.id}
                             url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
                             title={n.title}
                             resourceType="notes"
@@ -897,7 +910,8 @@ export const StudentCourseDetailPage: React.FC = () => {
                         {docs.map((iq: any) => (
                           <SkillNovaDocumentViewer
                             key={iq.id}
-                            url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || ''}
+                            resourceId={iq.id}
+                            url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || iq.url || ''}
                             title={iq.title || 'Interview Reference Guide'}
                             resourceType="interview"
                             startRange={iq.slide_start}

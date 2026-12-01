@@ -1283,6 +1283,49 @@ class DataService {
         void this.triggerDueServerReleases();
         void this.syncAllFromSupabase(true);
       });
+
+      // Two-way synchronization on window focus and tab visibility change
+      window.addEventListener("focus", () => {
+        void this.syncCoreLearningContentFromSupabase();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          void this.syncCoreLearningContentFromSupabase();
+        }
+      });
+
+      // Active high-frequency polling (every 3s when tab is active) to catch direct Supabase dashboard changes
+      setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "visible") {
+          void this.syncCoreLearningContentFromSupabase();
+        }
+      }, 3000);
+
+      // Automatic 1-hour expiry cleanup for student notifications (every 30s)
+      setInterval(() => {
+        void this.cleanupExpiredNotifications();
+      }, 30000);
+
+      // Migrate any legacy presentations into learning_resources once
+      setTimeout(() => {
+        void this.migratePresentationsToLearningResources();
+      }, 2000);
+    }
+  }
+
+  public async syncCoreLearningContentFromSupabase(): Promise<void> {
+    if (!isLiveSupabaseConfigured) return;
+    try {
+      await Promise.allSettled([
+        this.syncLearningResourcesFromSupabase(true),
+        this.syncPresentationsFromSupabase(true),
+        this.syncTopicsFromSupabase(true),
+        this.syncFlashcardsFromSupabase(true),
+        this.syncInterviewQuestionsFromSupabase(true),
+      ]);
+    } catch {
+      // Ignore background sync errors
     }
   }
 
@@ -1675,8 +1718,34 @@ class DataService {
       this.realtimeChannel = null;
     }
 
-    const onSync = (key: string, fn: () => Promise<void>) => () => {
-      this.scheduleDebouncedSync(key, fn, 150);
+    const onSync = (key: string, fn: () => Promise<void>) => (payload?: any) => {
+      if (payload && payload.eventType === "DELETE" && payload.old?.id) {
+        const deletedId = payload.old.id;
+        if (key === "learning_resources") {
+          this.learningResources = this.learningResources.filter(r => r.id !== deletedId);
+          this.saveToStorage("learning_resources", this.learningResources);
+        } else if (key === "presentations") {
+          this.presentations = this.presentations.filter(p => p.id !== deletedId);
+          this.saveToStorage("presentations", this.presentations);
+        } else if (key === "topics") {
+          this.topics = this.topics.filter(t => t.id !== deletedId);
+          this.saveToStorage("topics", this.topics);
+        } else if (key === "flashcards") {
+          this.flashcards = this.flashcards.filter(f => f.id !== deletedId);
+          this.saveToStorage("flashcards", this.flashcards);
+        } else if (key === "interviews") {
+          this.interviews = this.interviews.filter(i => i.id !== deletedId);
+          this.saveToStorage("interviews", this.interviews);
+        } else if (key === "courses") {
+          this.courses = this.courses.filter(c => c.id !== deletedId);
+          this.saveToStorage("courses", this.courses);
+        } else if (key === "modules") {
+          this.modules = this.modules.filter(m => m.id !== deletedId);
+          this.saveToStorage("modules", this.modules);
+        }
+        this.notifySubscribers();
+      }
+      this.scheduleDebouncedSync(key, fn, 50);
     };
 
     this.realtimeChannel = supabase
@@ -1910,7 +1979,7 @@ class DataService {
     }
   }
 
-  public async syncPresentationsFromSupabase() {
+  public async syncPresentationsFromSupabase(_force = false) {
     if (!isLiveSupabaseConfigured) return;
 
     try {
@@ -2687,7 +2756,7 @@ class DataService {
       try {
         let query = supabase
           .from("notifications")
-          .select("id, user_id, title, message, type, link, read, dedupe_key, post_id, actor_id, created_at")
+          .select("id, user_id, title, message, type, link, read, dedupe_key, post_id, actor_id, created_at, clicked_at, expires_at")
           .order("created_at", { ascending: false })
           .limit(100);
 
@@ -2698,14 +2767,27 @@ class DataService {
         const { data, error } = await query;
 
         if (!error && Array.isArray(data)) {
-          this.notifications = data.map((n: any) => ({
+          const nowMs = Date.now();
+          const unexpired = data.filter((n: any) => {
+            if (n.expires_at && new Date(n.expires_at).getTime() <= nowMs) {
+              return false;
+            }
+            return true;
+          });
+
+          this.notifications = unexpired.map((n: any) => ({
             id: n.id,
             user_id: n.user_id,
+            student_id: n.user_id,
             title: n.title,
             message: n.message,
             type: n.type || "system",
+            notification_type: n.type || "system",
             link: n.link || "",
             read: n.read ?? false,
+            is_read: n.read ?? false,
+            clicked_at: n.clicked_at || null,
+            expires_at: n.expires_at || null,
             dedupe_key: n.dedupe_key || undefined,
             post_id: n.post_id || undefined,
             actor_id: n.actor_id || undefined,
@@ -2714,6 +2796,14 @@ class DataService {
 
           this.saveToStorage("notifications", this.notifications);
           this.notifySubscribers();
+
+          if (data.length > unexpired.length) {
+            void supabase
+              .from("notifications")
+              .delete()
+              .not("clicked_at", "is", null)
+              .lte("expires_at", new Date().toISOString());
+          }
         }
       } catch (e) {
         console.warn("Sync notifications error:", e);
@@ -5821,6 +5911,14 @@ class DataService {
     };
   }
 
+  public getLearningResourceById(id: string): DbLearningResource | undefined {
+    return this.learningResources.find((r) => r.id === id);
+  }
+
+  public getTopicById(id: string): Topic | undefined {
+    return this.topics.find((t) => t.id === id);
+  }
+
   public async addPresentation(
     presData: Partial<Presentation>,
   ): Promise<Presentation> {
@@ -5921,6 +6019,11 @@ class DataService {
       throw new Error("Invalid presentation ID.");
     }
 
+    const prevPresentation = this.presentations.find(p => p.id === id);
+    this.presentations = this.presentations.map((p) => (p.id === id ? { ...p, ...updates } : p));
+    this.saveToStorage("presentations", this.presentations);
+    this.notifySubscribers();
+
     if (isLiveSupabaseConfigured) {
       const dbUpdates: Record<string, any> = {
         updated_at: new Date().toISOString(),
@@ -5947,6 +6050,11 @@ class DataService {
         .single();
 
       if (error || !data) {
+        if (prevPresentation) {
+          this.presentations = this.presentations.map(p => p.id === id ? prevPresentation : p);
+          this.saveToStorage("presentations", this.presentations);
+          this.notifySubscribers();
+        }
         throw new Error(error?.message || "Failed to update presentation in Supabase.");
       }
 
@@ -5969,31 +6077,32 @@ class DataService {
 
   public async deletePresentation(id: string): Promise<boolean> {
     const pres = this.presentations.find((p) => p.id === id);
-    if (!pres) return false;
 
-    if (isLiveSupabaseConfigured) {
-      if (!this.isValidUuid(id)) {
-        throw new Error("Invalid presentation ID.");
-      }
+    // Optimistically remove immediately from local memory and storage
+    this.presentations = this.presentations.filter((p) => p.id !== id);
+    this.slideAllocations = this.slideAllocations.filter((a) => a.presentation_id !== id);
+    this.saveToStorage("presentations", this.presentations);
+    this.notifySubscribers();
 
-      if (pres.original_file_path) {
+    if (isLiveSupabaseConfigured && this.isValidUuid(id)) {
+      if (pres?.original_file_path) {
         await storageService.deleteStorageObject("course-materials", pres.original_file_path);
       }
 
       const { error } = await supabase.from("presentations").delete().eq("id", id);
       if (error) {
+        if (pres) {
+          this.presentations.unshift(pres);
+          this.saveToStorage("presentations", this.presentations);
+          this.notifySubscribers();
+        }
         throw new Error(error.message || "Failed to delete presentation from Supabase.");
       }
 
       await supabase.from("presentation_slide_allocations").delete().eq("presentation_id", id);
-      await this.syncPresentationsFromSupabase();
-      return true;
+      await this.syncPresentationsFromSupabase(true);
     }
 
-    this.presentations = this.presentations.filter((p) => p.id !== id);
-    this.slideAllocations = this.slideAllocations.filter((a) => a.presentation_id !== id);
-    this.saveToStorage("presentations", this.presentations);
-    this.notifySubscribers();
     return true;
   }
 
@@ -6258,6 +6367,13 @@ class DataService {
     }
 
     const nowIso = new Date().toISOString();
+    const prevResource = this.learningResources.find((r) => r.id === id);
+    this.learningResources = this.learningResources.map((r) =>
+      r.id === id ? { ...r, ...updates, updated_at: nowIso } : r
+    );
+    this.saveToStorage("learning_resources", this.learningResources);
+    this.notifySubscribers();
+
     if (isLiveSupabaseConfigured) {
       const dbUpdates: Record<string, any> = {
         updated_at: nowIso,
@@ -6298,6 +6414,13 @@ class DataService {
         .single();
 
       if (error || !data) {
+        if (prevResource) {
+          this.learningResources = this.learningResources.map((r) =>
+            r.id === id ? prevResource : r
+          );
+          this.saveToStorage("learning_resources", this.learningResources);
+          this.notifySubscribers();
+        }
         throw new Error(error?.message || "Failed to update learning resource in Supabase.");
       }
 
@@ -6320,14 +6443,34 @@ class DataService {
 
   public async deleteLearningResource(id: string): Promise<boolean> {
     const res = this.learningResources.find((r) => r.id === id);
-    if (!res) return false;
+    const resUrl = res?.url?.trim();
+    const resTitle = res?.title?.trim().toLowerCase();
 
-    if (isLiveSupabaseConfigured) {
-      if (!this.isValidUuid(id)) {
-        throw new Error("Invalid learning resource ID.");
-      }
+    // Optimistically remove immediately so UI updates with 0 latency
+    this.learningResources = this.learningResources.filter((r) => r.id !== id);
+    this.saveToStorage("learning_resources", this.learningResources);
 
-      if (res.url && res.url.includes("course-materials")) {
+    // Also remove from local presentations & topics if duplicate exists
+    if (resUrl || resTitle) {
+      this.presentations = this.presentations.filter((p) =>
+        p.id !== id &&
+        (!resUrl || (p.ppt_url || "").trim() !== resUrl) &&
+        (!resTitle || (p.title || "").trim().toLowerCase() !== resTitle)
+      );
+      this.saveToStorage("presentations", this.presentations);
+
+      this.topics = this.topics.filter((t) =>
+        t.id !== id &&
+        (!resUrl || (t.ppt_url || t.recording_link || t.drive_notes_link || "").trim() !== resUrl) &&
+        (!resTitle || (t.title || "").trim().toLowerCase() !== resTitle)
+      );
+      this.saveToStorage("topics", this.topics);
+    }
+
+    this.notifySubscribers();
+
+    if (isLiveSupabaseConfigured && this.isValidUuid(id)) {
+      if (res?.url && res.url.includes("course-materials")) {
         const parts = res.url.split("course-materials/");
         if (parts[1]) {
           const filePath = parts[1].split("?")[0];
@@ -6337,16 +6480,24 @@ class DataService {
 
       const { error } = await supabase.from("learning_resources").delete().eq("id", id);
       if (error) {
+        if (res) {
+          this.learningResources.unshift(res);
+          this.saveToStorage("learning_resources", this.learningResources);
+          this.notifySubscribers();
+        }
         throw new Error(error.message || "Failed to delete learning resource from Supabase.");
       }
 
-      await this.syncLearningResourcesFromSupabase();
-      return true;
+      // Clean up any legacy duplicates in presentations table to prevent ghost records
+      await supabase.from("presentations").delete().eq("id", id);
+      if (resUrl) {
+        await supabase.from("presentations").delete().eq("ppt_url", resUrl);
+      }
+
+      await this.syncLearningResourcesFromSupabase(true);
+      await this.syncPresentationsFromSupabase(true);
     }
 
-    this.learningResources = this.learningResources.filter((r) => r.id !== id);
-    this.saveToStorage("learning_resources", this.learningResources);
-    this.notifySubscribers();
     return true;
   }
 
@@ -7566,27 +7717,31 @@ class DataService {
   }
 
   public async deleteFlashcard(id: string): Promise<boolean> {
-    if (isLiveSupabaseConfigured) {
-      if (!this.isValidUuid(id)) {
-        throw new Error("Invalid flashcard ID.");
-      }
+    const card = this.flashcards.find((f) => f.id === id);
 
+    // Optimistically remove immediately from local memory and storage
+    this.flashcards = this.flashcards.filter((f) => f.id !== id);
+    this.saveToStorage("flashcards", this.flashcards);
+    this.notifySubscribers();
+
+    if (isLiveSupabaseConfigured && this.isValidUuid(id)) {
       const { error } = await supabase
         .from("flashcards")
         .delete()
         .eq("id", id);
 
       if (error) {
+        if (card) {
+          this.flashcards.unshift(card);
+          this.saveToStorage("flashcards", this.flashcards);
+          this.notifySubscribers();
+        }
         throw new Error(error.message || "Failed to delete flashcard from Supabase.");
       }
 
       await this.syncFlashcardsFromSupabase(true);
-      return true;
     }
 
-    this.flashcards = this.flashcards.filter((f) => f.id !== id);
-    this.saveToStorage("flashcards", this.flashcards);
-    this.notifySubscribers();
     return true;
   }
 
@@ -7811,26 +7966,28 @@ class DataService {
   }
 
   public async deleteInterviewQuestion(id: string): Promise<boolean> {
-    if (isLiveSupabaseConfigured) {
-      if (!this.isValidUuid(id)) {
-        throw new Error("Invalid interview question ID.");
-      }
+    const existing = this.interviews.find((iq) => iq.id === id);
+    this.interviews = this.interviews.filter((iq) => iq.id !== id);
+    this.saveToStorage("interviews", this.interviews);
+    this.notifySubscribers();
 
+    if (isLiveSupabaseConfigured && this.isValidUuid(id)) {
       const { error } = await supabase
         .from("interview_questions")
         .delete()
         .eq("id", id);
 
       if (error) {
+        if (existing) {
+          this.interviews.unshift(existing);
+          this.saveToStorage("interviews", this.interviews);
+          this.notifySubscribers();
+        }
         throw new Error(error.message || "Failed to delete interview question from Supabase.");
       }
 
       await this.syncInterviewQuestionsFromSupabase(true);
-      return true;
     }
-
-    this.interviews = this.interviews.filter((iq) => iq.id !== id);
-    this.notifySubscribers();
     return true;
   }
 
@@ -8893,13 +9050,114 @@ class DataService {
   }
 
   public getNotifications(userId?: string): Notification[] {
+    const nowMs = Date.now();
+    const active = this.notifications.filter((n) => {
+      if (n.expires_at && new Date(n.expires_at).getTime() <= nowMs) {
+        return false;
+      }
+      return true;
+    });
+
     if (userId) {
-      return this.notifications.filter(
-        (n) => n.user_id === userId || n.user_id === "all",
+      return active.filter(
+        (n) => n.user_id === userId || n.user_id === "all" || n.student_id === userId,
       );
     }
 
-    return [...this.notifications];
+    return [...active];
+  }
+
+  public async cleanupExpiredNotifications(): Promise<void> {
+    const nowMs = Date.now();
+    const beforeCount = this.notifications.length;
+    this.notifications = this.notifications.filter((n) => {
+      if (n.expires_at && new Date(n.expires_at).getTime() <= nowMs) {
+        return false;
+      }
+      return true;
+    });
+
+    if (this.notifications.length < beforeCount) {
+      this.saveToStorage("notifications", this.notifications);
+      this.notifySubscribers();
+    }
+
+    if (isLiveSupabaseConfigured) {
+      try {
+        await supabase
+          .from("notifications")
+          .delete()
+          .not("clicked_at", "is", null)
+          .lte("expires_at", new Date().toISOString());
+      } catch {
+        // Ignore background errors
+      }
+    }
+  }
+
+  public async migratePresentationsToLearningResources(): Promise<number> {
+    if (!isLiveSupabaseConfigured) return 0;
+    try {
+      const { data: presList, error } = await supabase.from("presentations").select("*");
+      if (error || !Array.isArray(presList) || presList.length === 0) return 0;
+
+      const { data: existingLrs } = await supabase
+        .from("learning_resources")
+        .select("id, url, title")
+        .eq("resource_type", "presentation");
+
+      const existingUrls = new Set((existingLrs || []).map((lr: any) => (lr.url || "").trim().toLowerCase()));
+      const existingTitles = new Set((existingLrs || []).map((lr: any) => (lr.title || "").trim().toLowerCase()));
+
+      let migratedCount = 0;
+      for (const p of presList) {
+        const urlKey = (p.ppt_url || "").trim().toLowerCase();
+        const titleKey = (p.title || "").trim().toLowerCase();
+        if (existingUrls.has(urlKey) || existingTitles.has(titleKey)) continue;
+
+        let topicId = null;
+        if (p.module_id) {
+          const matchingTopic = this.topics.find((t) => t.module_id === p.module_id);
+          topicId = matchingTopic?.id || null;
+        }
+        if (!topicId && this.topics.length > 0) {
+          topicId = this.topics[0].id;
+        }
+
+        if (!topicId) continue;
+
+        const insertPayload: Record<string, any> = {
+          course_id: p.course_id,
+          module_id: p.module_id || null,
+          topic_id: topicId,
+          title: p.title || "Migrated Presentation",
+          resource_type: "presentation",
+          url: p.ppt_url || "",
+          is_external: true,
+          release_status: p.release_status || (p.is_published === false ? "on_hold" : "released"),
+          scheduled_release_at: p.scheduled_release_at || null,
+          released_at: p.released_at || null,
+          published_at: p.published_at || p.created_at || new Date().toISOString(),
+          created_at: p.created_at || new Date().toISOString(),
+          updated_at: p.updated_at || new Date().toISOString(),
+        };
+
+        const { error: insErr } = await supabase.from("learning_resources").insert(insertPayload);
+        if (!insErr) {
+          migratedCount++;
+          existingUrls.add(urlKey);
+          existingTitles.add(titleKey);
+        }
+      }
+
+      if (migratedCount > 0) {
+        await this.syncLearningResourcesFromSupabase(true);
+      }
+      return migratedCount;
+    } catch (e) {
+      console.warn("Migration presentations error:", e);
+      return 0;
+    }
   }
 
   public async createNotification(
@@ -8916,6 +9174,9 @@ class DataService {
       ...n,
       id: `notif-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       read: false,
+      is_read: false,
+      clicked_at: null,
+      expires_at: null,
       created_at: new Date().toISOString(),
     };
 
@@ -8954,23 +9215,33 @@ class DataService {
   }
 
   public async markNotificationRead(id: string): Promise<void> {
+    const nowIso = new Date().toISOString();
+    let updatedNotif: Notification | null = null;
+
     this.notifications = this.notifications.map((n) => {
       if (n.id === id) {
-        return { ...n, read: true, is_read: true };
+        // One-hour countdown begins when student clicks the notification, NOT reset on re-click
+        const clickedAt = n.clicked_at || nowIso;
+        const expiresAt = n.expires_at || new Date(new Date(clickedAt).getTime() + 60 * 60 * 1000).toISOString();
+        updatedNotif = { ...n, read: true, is_read: true, clicked_at: clickedAt, expires_at: expiresAt };
+        return updatedNotif;
       }
 
       return n;
     });
 
     this.saveToStorage("notifications", this.notifications);
-
     this.notifySubscribers();
 
-    if (isLiveSupabaseConfigured) {
+    if (isLiveSupabaseConfigured && updatedNotif) {
       try {
         await supabase
           .from("notifications")
-          .update({ read: true })
+          .update({
+            read: true,
+            clicked_at: (updatedNotif as any).clicked_at,
+            expires_at: (updatedNotif as any).expires_at,
+          })
           .eq("id", ensureUuid(id));
       } catch (e) {
         console.warn("Supabase markNotificationRead note:", e);
@@ -8979,23 +9250,31 @@ class DataService {
   }
 
   public async markAllNotificationsRead(userId: string): Promise<void> {
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
     this.notifications = this.notifications.map((n) => {
-      if (n.user_id === userId || n.user_id === "all") {
-        return { ...n, read: true, is_read: true };
+      if (n.user_id === userId || n.user_id === "all" || n.student_id === userId) {
+        const clickedAt = n.clicked_at || nowIso;
+        const expiresAt = n.expires_at || expiresIso;
+        return { ...n, read: true, is_read: true, clicked_at: clickedAt, expires_at: expiresAt };
       }
 
       return n;
     });
 
     this.saveToStorage("notifications", this.notifications);
-
     this.notifySubscribers();
 
     if (isLiveSupabaseConfigured && userId && userId !== "all") {
       try {
         await supabase
           .from("notifications")
-          .update({ read: true })
+          .update({
+            read: true,
+            clicked_at: nowIso,
+            expires_at: expiresIso,
+          })
           .eq("user_id", ensureUuid(userId));
       } catch (e) {
         console.warn("Supabase markAllNotificationsRead note:", e);

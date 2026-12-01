@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UploadCloud, Video, Presentation as PresentationIcon, FileText, HelpCircle,
   Layers, CheckCircle2, AlertCircle, Clock, Trash2, Edit3,
@@ -23,6 +23,12 @@ export const ResourcePublishingPage: React.FC = () => {
   const [selectedSubModuleId, setSelectedSubModuleId] = useState('');
   const [moduleTopics, setModuleTopics] = useState<Topic[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState('');
+
+  // Stable refs to prevent subscription closures from resetting user's selected module
+  const selectedCourseIdRef = useRef(selectedCourseId);
+  const selectedModuleIdRef = useRef(selectedModuleId);
+  selectedCourseIdRef.current = selectedCourseId;
+  selectedModuleIdRef.current = selectedModuleId;
 
   // Exactly the 5 Resource Types required
   const [selectedType, setSelectedType] = useState<ResourceType>('video');
@@ -226,22 +232,33 @@ export const ResourcePublishingPage: React.FC = () => {
   const loadData = () => {
     const list = dataService.getCoursesForCurrentUser();
     setCourses(list);
-    const activeCourseId = selectedCourseId || (list.length > 0 ? list[0].id : '');
-    let activeModId = '';
+    const activeCourseId = selectedCourseIdRef.current || (list.length > 0 ? list[0].id : '');
+    let activeModId = selectedModuleIdRef.current;
+
     if (activeCourseId) {
-      if (!selectedCourseId) setSelectedCourseId(activeCourseId);
+      if (selectedCourseId !== activeCourseId) {
+        setSelectedCourseId(activeCourseId);
+        selectedCourseIdRef.current = activeCourseId;
+      }
       const mods = dataService.getModulesForCourse(activeCourseId);
       setModules(mods);
       if (mods.length > 0) {
-        activeModId = (selectedModuleId && mods.some(m => m.id === selectedModuleId)) ? selectedModuleId : mods[0].id;
-        setSelectedModuleId(activeModId);
+        if (!activeModId || !mods.some(m => m.id === activeModId)) {
+          activeModId = mods[0].id;
+        }
+        if (activeModId !== selectedModuleIdRef.current) {
+          setSelectedModuleId(activeModId);
+          selectedModuleIdRef.current = activeModId;
+        }
         const subMods = dataService.getSubModules(activeModId, activeCourseId);
         setSubModules(subMods);
         if (subMods.length > 0 && (!selectedSubModuleId || !subMods.some(s => s.id === selectedSubModuleId))) {
           setSelectedSubModuleId(subMods[0].id);
         }
       } else {
+        activeModId = '';
         setSelectedModuleId('');
+        selectedModuleIdRef.current = '';
         setSubModules([]);
         setSelectedSubModuleId('');
       }
@@ -363,10 +380,12 @@ export const ResourcePublishingPage: React.FC = () => {
 
     const lrIds = new Set(existingLearningResources.map(lr => lr.id));
     const lrUrls = new Set(existingLearningResources.map(lr => (lr.url || '').toLowerCase()).filter(Boolean));
+    const lrTitles = new Set(existingLearningResources.map(lr => (lr.title || '').trim().toLowerCase()).filter(Boolean));
 
     // 2. PPT Presentations (public.presentations table - deduplicated against learning_resources)
     existingPresentations.forEach(p => {
-      if (lrIds.has(p.id) || (p.ppt_url && lrUrls.has(p.ppt_url.toLowerCase()))) return;
+      const pTitle = (p.title || '').trim().toLowerCase();
+      if (lrIds.has(p.id) || (p.ppt_url && lrUrls.has(p.ppt_url.toLowerCase())) || (pTitle && lrTitles.has(pTitle))) return;
 
       let status: 'published' | 'scheduled' | 'pending' | 'draft' = 'published';
       if (p.release_status === 'scheduled' || (p.scheduled_release_at && new Date(p.scheduled_release_at).getTime() > Date.now() && !p.is_published)) {
@@ -398,8 +417,12 @@ export const ResourcePublishingPage: React.FC = () => {
 
     // 3. Topics (Video and other legacy topic-based resources, avoiding duplicate PPTs/Notes)
     existingResources.forEach(t => {
+      const tTitle = (t.title || '').trim().toLowerCase();
       if (lrIds.has(t.id) || (t.ppt_url && lrUrls.has(t.ppt_url.toLowerCase())) || (t.drive_notes_link && lrUrls.has(t.drive_notes_link.toLowerCase()))) return;
-      if (t.resource_type === 'ppt' && existingPresentations.some(p => p.id === t.id || (p.ppt_url && t.ppt_url && p.ppt_url === t.ppt_url))) return;
+      if (t.resource_type === 'ppt' || t.ppt_url) {
+        if (lrTitles.has(tTitle) || existingPresentations.some(p => p.id === t.id || (p.title && p.title.trim().toLowerCase() === tTitle) || (p.ppt_url && t.ppt_url && p.ppt_url === t.ppt_url))) return;
+      }
+      if (t.resource_type === 'topic' && !t.recording_link && !t.recording_url && !t.ppt_url && !t.drive_notes_link && !t.pdf_url) return;
 
       let cat: 'ppt' | 'notes' | 'interview' | 'video' = 'notes';
       if (t.resource_type === 'video' || t.recording_link) cat = 'video';
@@ -502,12 +525,20 @@ export const ResourcePublishingPage: React.FC = () => {
       });
     });
 
-    return items.sort((a, b) => {
-      const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-      const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-      return timeB - timeA;
-    });
-  }, [existingPresentations, existingLearningResources, existingResources, existingFlashcards, existingInterviews]);
+    return items
+      .filter((item) => {
+        if (!selectedModuleId) return true;
+        if (item.moduleId) return item.moduleId === selectedModuleId;
+        const rawModId = (item.raw as any)?.module_id;
+        if (rawModId) return rawModId === selectedModuleId;
+        return false;
+      })
+      .sort((a, b) => {
+        const timeA = new Date(a.createdAt || a.updatedAt || 0).getTime();
+        const timeB = new Date(b.createdAt || b.updatedAt || 0).getTime();
+        return timeA - timeB;
+      });
+  }, [existingPresentations, existingLearningResources, existingResources, existingFlashcards, existingInterviews, selectedModuleId]);
 
   const filteredUnifiedResources = React.useMemo(() => {
     return allUnifiedResources.filter(item => {
@@ -703,24 +734,41 @@ export const ResourcePublishingPage: React.FC = () => {
 
   const handleConfirmDelete = async () => {
     if (!deletingItem) return;
+    const targetItem = deletingItem;
+    const targetId = targetItem.id;
     setIsDeleting(true);
+
+    // Optimistically remove from state immediately for 0ms latency
+    setExistingLearningResources(prev => prev.filter(r => r.id !== targetId));
+    setExistingPresentations(prev => prev.filter(p => p.id !== targetId));
+    setExistingResources(prev => prev.filter(t => t.id !== targetId));
+    setExistingFlashcards(prev => prev.filter(f => f.id !== targetId));
+    setExistingInterviews(prev => prev.filter(i => i.id !== targetId));
+    setDeletingItem(null);
+    setPreviewModalResource(null);
+    setEditingTopic(null);
+    setEditingFlashcard(null);
+    setEditingInterview(null);
+    setEditingPresentation(null);
+    setEditingLearningResource(null);
+
     try {
-      if (deletingItem.sourceType === 'presentation') {
-        await dataService.deletePresentation(deletingItem.id);
-      } else if (deletingItem.sourceType === 'learning_resource') {
-        await dataService.deleteLearningResource(deletingItem.id);
-      } else if (deletingItem.sourceType === 'topic') {
-        await dataService.deleteTopic(deletingItem.id);
-      } else if (deletingItem.sourceType === 'flashcard') {
-        await dataService.deleteFlashcard(deletingItem.id);
-      } else if (deletingItem.sourceType === 'interview') {
-        await dataService.deleteInterviewQuestion(deletingItem.id);
+      if (targetItem.sourceType === 'presentation') {
+        await dataService.deletePresentation(targetId);
+      } else if (targetItem.sourceType === 'learning_resource') {
+        await dataService.deleteLearningResource(targetId);
+      } else if (targetItem.sourceType === 'topic') {
+        await dataService.deleteTopic(targetId);
+      } else if (targetItem.sourceType === 'flashcard') {
+        await dataService.deleteFlashcard(targetId);
+      } else if (targetItem.sourceType === 'interview') {
+        await dataService.deleteInterviewQuestion(targetId);
       }
-      setDeletingItem(null);
       loadData();
-      setFeedback({ type: 'success', message: `Resource "${deletingItem.title}" permanently deleted from Supabase.` });
+      setFeedback({ type: 'success', message: `Resource "${targetItem.title}" permanently deleted from Supabase.` });
       setTimeout(() => setFeedback(null), 3000);
     } catch (err: any) {
+      loadData();
       setFeedback({ type: 'error', message: err?.message || 'Failed to delete resource.' });
     } finally {
       setIsDeleting(false);
@@ -830,10 +878,12 @@ export const ResourcePublishingPage: React.FC = () => {
 
   const handleCourseChange = (courseId: string) => {
     setSelectedCourseId(courseId);
+    selectedCourseIdRef.current = courseId;
     const mods = dataService.getModulesForCourse(courseId);
     setModules(mods);
     const nextModId = mods[0]?.id || '';
     setSelectedModuleId(nextModId);
+    selectedModuleIdRef.current = nextModId;
     if (mods.length > 0) {
       const subMods = dataService.getSubModules(nextModId, courseId);
       setSubModules(subMods);
@@ -851,7 +901,9 @@ export const ResourcePublishingPage: React.FC = () => {
 
   const handleModuleChange = (moduleId: string) => {
     setSelectedModuleId(moduleId);
-    const subMods = dataService.getSubModules(moduleId, selectedCourseId);
+    selectedModuleIdRef.current = moduleId;
+    const activeCourse = selectedCourseIdRef.current || selectedCourseId;
+    const subMods = dataService.getSubModules(moduleId, activeCourse);
     setSubModules(subMods);
     if (subMods.length > 0) {
       setSelectedSubModuleId(subMods[0].id);
@@ -859,7 +911,7 @@ export const ResourcePublishingPage: React.FC = () => {
       setSelectedSubModuleId('');
     }
     const scopedTopics = dataService
-      .getAllAdminTopics(selectedCourseId)
+      .getAllAdminTopics(activeCourse)
       .filter((t) => t.module_id === moduleId);
     setModuleTopics(scopedTopics);
     setSelectedTopicId(scopedTopics[0]?.id || '');
@@ -868,8 +920,11 @@ export const ResourcePublishingPage: React.FC = () => {
   // Save Resource Handler
   const handleSaveResource = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
     if (!selectedCourseId || !selectedModuleId) {
       setFeedback({ type: 'error', message: 'Please select a Course and Curriculum Module.' });
+      setIsSubmitting(false);
       return;
     }
 
@@ -911,7 +966,7 @@ export const ResourcePublishingPage: React.FC = () => {
           course_id: selectedCourseId,
           module_id: selectedModuleId,
           title: topicTitle.trim() || `${selectedModule?.title || 'Curriculum'} Resources`,
-          resource_type: selectedType,
+          resource_type: 'topic',
           is_published: isReleased,
           release_status: statusToSave === 'released' ? 'published' : statusToSave,
         });
@@ -1036,13 +1091,29 @@ export const ResourcePublishingPage: React.FC = () => {
         payload.drive_video_url = videoUrl.trim();
         payload.has_recording = true;
         const createdTopic = await dataService.addTopic(payload);
+
+        // Centralize in public.learning_resources table with resource_type = 'video'
+        await dataService.addLearningResource({
+          topic_id: createdTopic.id || resolvedTopicId,
+          course_id: selectedCourseId,
+          module_id: selectedModuleId,
+          title: topicTitle.trim(),
+          resource_type: 'video',
+          url: videoUrl.trim(),
+          is_external: true,
+          release_status: statusToSave,
+          scheduled_release_at: scheduledIso,
+        });
+
         setVideoUrl('');
         setTopicTitle('');
         setTopicDesc('');
+        await dataService.syncLearningResourcesFromSupabase();
+        await dataService.syncTopicsFromSupabase();
         loadData();
         setFeedback({
           type: 'success',
-          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase! Status: ${
+          message: `Video Lecture "${createdTopic.title}" saved successfully to Supabase in learning_resources! Status: ${
             isReleased ? 'RELEASED Immediately' : isScheduled ? `SCHEDULED for ${scheduleDate} at ${scheduleHour}:${scheduleMinute} ${schedulePeriod} (IST)` : isHeld ? 'ON HOLD' : 'DRAFT'
           }`
         });
@@ -2332,9 +2403,11 @@ export const ResourcePublishingPage: React.FC = () => {
         {filteredUnifiedResources.length === 0 ? (
           <div className="p-12 text-center rounded-2xl bg-[#15233A]/50 border border-white/5 space-y-3">
             <AlertCircle className="w-8 h-8 text-[#9BAAC2] mx-auto opacity-40" />
-            <h4 className="text-sm font-bold text-white">No Learning Resources Match Your Filters</h4>
+            <h4 className="text-sm font-bold text-white">No resources added for this module yet.</h4>
             <p className="text-xs text-[#9BAAC2] max-w-sm mx-auto">
-              Try adjusting your search query, selecting "All Types" or "All Statuses", or use the creation form above to add a new resource.
+              {listCategoryFilter !== 'all' || listStatusFilter !== 'all' || listSearchQuery
+                ? 'Try adjusting your filters or use the creation form above to add a new resource to this module.'
+                : 'Use the creation form above to add a Video, PPT Presentation, Notes Document, Interview Questions, or Flashcards to this module.'}
             </p>
             {(listCategoryFilter !== 'all' || listStatusFilter !== 'all' || listSearchQuery) && (
               <button

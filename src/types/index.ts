@@ -877,15 +877,25 @@ export interface Notification {
 
   user_id: string;
 
+  student_id?: string;
+
   title: string;
 
   message: string;
 
-  type: "resource" | "quiz" | "saturday" | "saturday_special" | "opportunity" | "system" | "discussion" | "mentor";
+  type: "resource" | "quiz" | "saturday" | "saturday_special" | "opportunity" | "system" | "discussion" | "mentor" | string;
+
+  notification_type?: string;
 
   link: string;
 
   read: boolean;
+
+  is_read?: boolean;
+
+  clicked_at?: string | null;
+
+  expires_at?: string | null;
 
   dedupe_key?: string;
 

@@ -10,6 +10,7 @@ import {
 import { dataService } from '../../services/dataService';
 import { EmbeddedVideoPlayer } from '../../components/resource/EmbeddedVideoPlayer';
 import { SkillNovaDocumentViewer } from '../../components/resource/SkillNovaDocumentViewer';
+import { ResourceDocumentViewer } from '../../components/resource/ResourceDocumentViewer';
 import { DynamicFlashcardViewer } from '../../components/practice/DynamicFlashcardViewer';
 import type { Topic, Presentation, CourseModule, CourseSubModule, Flashcard, InterviewQuestion } from '../../types';
 
@@ -219,20 +220,26 @@ export const StudentCourseDetailPage: React.FC = () => {
     // 4. Interview Questions (public.interview_questions + learning_resources documents)
     const tableInterviewDocs = allInterviews
       .filter((iq) => iq.module_id === modId || (iq.topic_id && modTopics.some((t) => t.id === iq.topic_id)))
-      .map((iq) => ({
-        id: iq.id,
-        module_id: modId,
-        course_id: iq.course_id || course?.id,
-        title: iq.title || iq.topic_title || iq.question || 'Interview Reference Guide',
-        doc_url: iq.doc_url || iq.source_ref || (iq.model_answer?.startsWith('http') ? iq.model_answer : ''),
-        drive_notes_link: iq.doc_url || iq.source_ref || '',
-        pdf_url: iq.doc_url || iq.source_ref || '',
-        created_at: iq.created_at,
-        release_status: iq.release_status,
-        scheduled_release_at: iq.scheduled_release_at,
-        is_published: iq.is_published,
-      }))
-      .filter((d) => Boolean(d.doc_url));
+      .map((iq) => {
+        const resolvedDocUrl =
+          (iq.doc_url || '').trim() ||
+          (iq.source_ref || '').trim() ||
+          (iq.model_answer && iq.model_answer.trim().startsWith('http') ? iq.model_answer.trim() : '');
+        return {
+          id: iq.id,
+          module_id: modId,
+          course_id: iq.course_id || course?.id,
+          title: iq.title || iq.topic_title || iq.question || 'Interview Reference Guide',
+          description: iq.description || '',
+          doc_url: resolvedDocUrl,
+          drive_notes_link: resolvedDocUrl,
+          pdf_url: resolvedDocUrl,
+          created_at: iq.created_at,
+          release_status: iq.release_status,
+          scheduled_release_at: iq.scheduled_release_at,
+          is_published: iq.is_published,
+        };
+      });
 
     const dbInterviewDocs = dataService.getLearningResources(course?.id, modId)
       .filter(lr => dataService.classifyLearningResource(lr) === 'interview')
@@ -661,8 +668,9 @@ export const StudentCourseDetailPage: React.FC = () => {
                                   );
                                 }
                                 return (
-                                  <SkillNovaDocumentViewer
+                                  <ResourceDocumentViewer
                                     key={n.id}
+                                    resourceId={n.id}
                                     url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
                                     title={n.title}
                                     resourceType="notes"
@@ -681,15 +689,12 @@ export const StudentCourseDetailPage: React.FC = () => {
                             </h5>
                             <div className="grid grid-cols-1 gap-4">
                               {res.interviews.map((iq: any) => (
-                                <SkillNovaDocumentViewer
+                                <ResourceDocumentViewer
                                   key={iq.id}
+                                  resourceId={iq.id}
                                   url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || iq.url || ''}
-                                  title={iq.title}
+                                  title={iq.title || 'Interview Reference Guide'}
                                   resourceType="interview"
-                                  startRange={iq.slide_start}
-                                  endRange={iq.slide_end}
-                                  totalRange={iq.total_slides}
-                                  rangeUnit="pages"
                                 />
                               ))}
                             </div>
@@ -904,7 +909,7 @@ export const StudentCourseDetailPage: React.FC = () => {
                           );
                         }
                         return (
-                          <SkillNovaDocumentViewer
+                          <ResourceDocumentViewer
                             key={n.id}
                             resourceId={n.id}
                             url={n.drive_notes_link || n.doc_url || n.pdf_url || ''}
@@ -946,17 +951,19 @@ export const StudentCourseDetailPage: React.FC = () => {
                     ) : (
                       <div className="grid grid-cols-1 gap-4">
                         {docs.map((iq: any) => (
-                          <SkillNovaDocumentViewer
-                            key={iq.id}
-                            resourceId={iq.id}
-                            url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || iq.url || ''}
-                            title={iq.title || 'Interview Reference Guide'}
-                            resourceType="interview"
-                            startRange={iq.slide_start}
-                            endRange={iq.slide_end}
-                            totalRange={iq.total_slides}
-                            rangeUnit="pages"
-                          />
+                          <div key={iq.id} className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 px-1">
+                              <h5 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {iq.title || 'Interview Reference Guide'}
+                              </h5>
+                            </div>
+                            <ResourceDocumentViewer
+                              resourceId={iq.id}
+                              url={iq.doc_url || iq.drive_notes_link || iq.pdf_url || iq.url || ''}
+                              title={iq.title || 'Interview Reference Guide'}
+                              resourceType="interview"
+                            />
+                          </div>
                         ))}
                       </div>
                     )}

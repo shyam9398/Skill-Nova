@@ -6044,6 +6044,10 @@ class DataService {
     return this.topics.find((t) => t.id === id);
   }
 
+  public getInterviewQuestionById(id: string): InterviewQuestion | undefined {
+    return this.interviews.find((iq) => iq.id === id);
+  }
+
   public async addPresentation(
     presData: Partial<Presentation>,
   ): Promise<Presentation> {
@@ -7812,10 +7816,10 @@ class DataService {
         }
       }
       if (topicId && f.topic_id && f.topic_id !== topicId) return false;
-      if (f.module_id && f.module_id === moduleId) return true;
+      if (f.module_id) return f.module_id === moduleId;
       const topicIds = new Set(this.topics.filter((t) => t.module_id === moduleId).map((t) => t.id));
       if (f.topic_id && (topicIds.has(f.topic_id) || f.topic_id === moduleId)) return true;
-      return Boolean(courseId && f.course_id === courseId && !f.module_id);
+      return false;
     });
 
     const seen = new Set<string>();

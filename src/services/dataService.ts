@@ -1850,15 +1850,27 @@ class DataService {
       });
   }
 
+  private authSyncSubscribed = false;
+
   private async initSupabaseSync() {
     if (!isLiveSupabaseConfigured) return;
+
+    if (!this.authSyncSubscribed && typeof supabase?.auth?.onAuthStateChange === "function") {
+      this.authSyncSubscribed = true;
+      supabase.auth.onAuthStateChange((event) => {
+        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+          void this.syncAllFromSupabase(true);
+          this.setupRealtimeChannel();
+        }
+      });
+    }
 
     try {
       await this.triggerDueServerReleases();
       await this.syncAllFromSupabase();
       this.setupRealtimeChannel();
     } catch (e) {
-      console.warn("[SkillNova Supabase] Initial sync fallback to local storage:", e);
+      console.error("[SkillNova Supabase] Initial sync error:", e);
     }
   }
 
@@ -1956,71 +1968,72 @@ class DataService {
   }
 
   public async syncModulesFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
 
-    try {
-      const { data, error } = await supabase
-        .from("modules")
-        .select("*")
-        .order("order_index");
+    return this.runWithSyncLock("modules", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("modules")
+          .select("*")
+          .order("order_index");
 
-      if (!error && Array.isArray(data)) {
-        const remoteModules: CourseModule[] = data.map((m: any) => ({
-          id: m.id,
+        if (error) {
+          console.error("[SkillNova Supabase] syncModulesFromSupabase error:", error);
+          return;
+        }
 
-          course_id: m.course_id,
+        if (Array.isArray(data)) {
+          const remoteModules: CourseModule[] = data.map((m: any) => ({
+            id: m.id,
+            course_id: m.course_id,
+            title: m.title,
+            description: m.description || "",
+            order_index: m.order_index || 1,
+          }));
 
-          title: m.title,
-
-          description: m.description || "",
-
-          order_index: m.order_index || 1,
-        }));
-
-        this.modules = remoteModules;
-
-        this.saveToStorage("modules", this.modules);
-
-        this.notifySubscribers();
+          this.modules = remoteModules;
+          this.saveToStorage("modules", this.modules);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.error("[SkillNova Supabase] syncModulesFromSupabase exception:", e);
       }
-    } catch (e) {
-      console.warn("Sync modules error:", e);
-    }
+    });
   }
 
   public async syncSubModulesFromSupabase() {
-    if (!isLiveSupabaseConfigured) return;
+    if (!isLiveSupabaseConfigured) return Promise.resolve();
 
-    try {
-      const { data, error } = await supabase
-        .from("sub_modules")
-        .select("*")
-        .order("order_index");
+    return this.runWithSyncLock("sub_modules", async () => {
+      try {
+        const { data, error } = await supabase
+          .from("sub_modules")
+          .select("*")
+          .order("order_index");
 
-      if (!error && Array.isArray(data)) {
-        this.subModules = data.map((sm: any) => ({
-          id: sm.id,
+        if (error) {
+          console.error("[SkillNova Supabase] syncSubModulesFromSupabase error:", error);
+          return;
+        }
 
-          module_id: sm.module_id,
+        if (Array.isArray(data)) {
+          this.subModules = data.map((sm: any) => ({
+            id: sm.id,
+            module_id: sm.module_id,
+            course_id: sm.course_id,
+            title: sm.title,
+            description: sm.description || "",
+            order_index: sm.order_index || 1,
+            created_at: sm.created_at || new Date().toISOString(),
+          }));
 
-          course_id: sm.course_id,
-
-          title: sm.title,
-
-          description: sm.description || "",
-
-          order_index: sm.order_index || 1,
-
-          created_at: sm.created_at || new Date().toISOString(),
-        }));
-
-        this.saveToStorage("subModules", this.subModules);
-
-        this.notifySubscribers();
+          this.saveToStorage("subModules", this.subModules);
+          this.notifySubscribers();
+        }
+      } catch (e) {
+        console.error("[SkillNova Supabase] syncSubModulesFromSupabase exception:", e);
       }
-    } catch (e) {
-      console.warn("Sync sub_modules error:", e);
-    }
+    });
   }
 
   public async syncAnnouncementsFromSupabase(_force = false): Promise<void> {
@@ -2033,12 +2046,17 @@ class DataService {
           .select("*")
           .order("created_at", { ascending: false });
 
-        if (!error && Array.isArray(data)) {
+        if (error) {
+          console.error("[SkillNova Supabase] syncAnnouncementsFromSupabase error:", error);
+          return;
+        }
+
+        if (Array.isArray(data)) {
           this.announcements = data;
           this.notifySubscribers();
         }
       } catch (e) {
-        console.warn("Sync announcements error:", e);
+        console.error("[SkillNova Supabase] syncAnnouncementsFromSupabase exception:", e);
       }
     });
   }
@@ -2051,7 +2069,12 @@ class DataService {
       try {
         const { data, error } = await supabase.from("presentations").select("*");
 
-        if (!error && Array.isArray(data)) {
+        if (error) {
+          console.error("[SkillNova Supabase] syncPresentationsFromSupabase error:", error);
+          return;
+        }
+
+        if (Array.isArray(data)) {
           if (epochBefore !== this.resourceMutationEpoch.presentations) return;
           const remotePres: Presentation[] = data.map((p: any) => ({
             id: p.id,
@@ -2077,7 +2100,7 @@ class DataService {
           this.notifySubscribers();
         }
       } catch (e) {
-        console.warn("Sync presentations error:", e);
+        console.error("[SkillNova Supabase] syncPresentationsFromSupabase exception:", e);
       }
     });
   }
@@ -2093,11 +2116,16 @@ class DataService {
           .select("*")
           .order("created_at", { ascending: false });
 
-        if (!error && Array.isArray(data)) {
+        if (error) {
+          console.error("[SkillNova Supabase] syncLearningResourcesFromSupabase error:", error);
+          return;
+        }
+
+        if (Array.isArray(data)) {
           if (epochBefore !== this.resourceMutationEpoch.learning_resources) return;
           this.learningResources = data.map((lr: any) => ({
             id: lr.id,
-            topic_id: lr.topic_id,
+            topic_id: lr.topic_id || null,
             course_id: lr.course_id,
             module_id: lr.module_id || undefined,
             title: lr.title,
@@ -2117,7 +2145,7 @@ class DataService {
           this.notifySubscribers();
         }
       } catch (e) {
-        console.warn("Sync learning_resources error:", e);
+        console.error("[SkillNova Supabase] syncLearningResourcesFromSupabase exception:", e);
       }
     });
   }
@@ -2183,6 +2211,7 @@ class DataService {
     this.topicsError = null;
 
     this.topicsSyncInFlight = (async () => {
+      const epochBefore = this.resourceMutationEpoch.topics;
       try {
         const { data, error } = await supabase
           .from("topics")
@@ -2190,6 +2219,7 @@ class DataService {
           .order("order_index", { ascending: true });
 
         if (error) {
+          console.error("[SkillNova Supabase] syncTopicsFromSupabase error:", error);
           this.topicsError = error.message || "Failed to fetch topics from Supabase.";
           this.topicsLoading = false;
           this.notifySubscribers();
@@ -2197,6 +2227,7 @@ class DataService {
         }
 
         if (Array.isArray(data)) {
+          if (epochBefore !== this.resourceMutationEpoch.topics) return;
           const remoteTopics: Topic[] = data.map((t: any) => ({
             id: t.id,
             module_id: t.module_id,
@@ -3123,6 +3154,7 @@ class DataService {
     this.notifySubscribers();
 
     this.flashcardsSyncInFlight = (async () => {
+      const epochBefore = this.resourceMutationEpoch.flashcards;
       try {
         const { data, error } = await supabase
           .from("flashcards")
@@ -3130,7 +3162,7 @@ class DataService {
           .order("created_at", { ascending: false });
 
         if (error) {
-          console.warn("Sync flashcards error:", error.message);
+          console.error("[SkillNova Supabase] syncFlashcardsFromSupabase error:", error);
           this.flashcardsError = error.message || "Failed to load flashcards from Supabase.";
           this.flashcardsLoading = false;
           this.notifySubscribers();
@@ -3138,6 +3170,7 @@ class DataService {
         }
 
         if (Array.isArray(data)) {
+          if (epochBefore !== this.resourceMutationEpoch.flashcards) return;
           this.flashcards = data.map((fc: any) => {
             const linkedTopic = this.topics.find((t) => t.id === fc.topic_id);
             return {
@@ -3193,6 +3226,7 @@ class DataService {
     this.notifySubscribers();
 
     this.interviewsSyncInFlight = (async () => {
+      const epochBefore = this.resourceMutationEpoch.interviews;
       try {
         const { data, error } = await supabase
           .from("interview_questions")
@@ -3200,7 +3234,7 @@ class DataService {
           .order("created_at", { ascending: false });
 
         if (error) {
-          console.warn("Sync interview questions error:", error.message);
+          console.error("[SkillNova Supabase] syncInterviewQuestionsFromSupabase error:", error);
           this.interviewsError = error.message || "Failed to load interview questions from Supabase.";
           this.interviewsLoading = false;
           this.notifySubscribers();
@@ -3208,6 +3242,7 @@ class DataService {
         }
 
         if (Array.isArray(data)) {
+          if (epochBefore !== this.resourceMutationEpoch.interviews) return;
           this.interviews = data.map((iq: any) => {
             const linkedTopic = this.topics.find((t) => t.id === iq.topic_id);
             return {
@@ -3451,11 +3486,7 @@ class DataService {
     this.notifyListeners();
 
     if (isLiveSupabaseConfigured && prevId !== user.id) {
-      if (!this.initialSyncDone) {
-        void this.syncAllFromSupabase();
-      } else {
-        void this.syncNotificationsFromSupabase();
-      }
+      void this.syncAllFromSupabase(true);
     }
   }
 
@@ -4561,6 +4592,7 @@ class DataService {
     roadmapUrl: string,
   ): Promise<void> {
     const nowIso = new Date().toISOString();
+    const prevCourses = [...this.courses];
 
     this.courses = this.courses.map((c) => {
       if (c.id === courseId) {
@@ -4570,25 +4602,26 @@ class DataService {
       return c;
     });
 
-    this.saveToStorage("courses", this.courses);
-
     if (isLiveSupabaseConfigured) {
-      try {
-        const targetId = ensureUuid(courseId);
+      const targetId = ensureUuid(courseId);
 
-        await supabase
-          .from("courses")
-          .update({
-            roadmap_image_url: roadmapUrl,
+      const { error } = await supabase
+        .from("courses")
+        .update({
+          roadmap_image_url: roadmapUrl,
+          updated_at: nowIso,
+        })
+        .eq("id", targetId);
 
-            updated_at: nowIso,
-          })
-          .eq("id", targetId);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] roadmap sync error:", e);
+      if (error) {
+        this.courses = prevCourses;
+        this.notifySubscribers();
+        console.error("[SkillNova Supabase] updateCourseRoadmap error:", error);
+        throw new Error(error.message || "Failed to update course roadmap in Supabase.");
       }
     }
 
+    this.saveToStorage("courses", this.courses);
     this.notifySubscribers();
   }
 
@@ -4597,6 +4630,7 @@ class DataService {
     updates: Partial<Course>,
   ): Promise<Course | undefined> {
     const updatedTime = new Date().toISOString();
+    const prevCourses = [...this.courses];
 
     let updated: Course | undefined;
 
@@ -4610,44 +4644,34 @@ class DataService {
       return c;
     });
 
-    this.saveToStorage("courses", this.courses);
-
     if (isLiveSupabaseConfigured && updated) {
-      try {
-        const payload: any = {
-          title: updated.title,
+      const payload: any = {
+        title: updated.title,
+        description: updated.description,
+        category: updated.category,
+        mentor_name: updated.mentor_name,
+        duration_weeks: updated.duration_weeks,
+        thumbnail_url: updated.thumbnail || updated.thumbnail_url,
+        roadmap_image_url: updated.roadmap_image_url,
+        is_published: updated.is_published,
+        curriculum_text: updated.curriculum_text,
+        course_fee: updated.course_fee,
+        timeline: updated.timeline,
+        updated_at: updatedTime,
+      };
 
-          description: updated.description,
+      const targetId = ensureUuid(courseId);
 
-          category: updated.category,
-
-          mentor_name: updated.mentor_name,
-
-          duration_weeks: updated.duration_weeks,
-
-          thumbnail_url: updated.thumbnail || updated.thumbnail_url,
-
-          roadmap_image_url: updated.roadmap_image_url,
-
-          is_published: updated.is_published,
-
-          curriculum_text: updated.curriculum_text,
-
-          course_fee: updated.course_fee,
-
-          timeline: updated.timeline,
-
-          updated_at: updatedTime,
-        };
-
-        const targetId = ensureUuid(courseId);
-
-        await supabase.from("courses").update(payload).eq("id", targetId);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] updateCourse error:", e);
+      const { error } = await supabase.from("courses").update(payload).eq("id", targetId);
+      if (error) {
+        this.courses = prevCourses;
+        this.notifySubscribers();
+        console.error("[SkillNova Supabase] updateCourse error:", error);
+        throw new Error(error.message || "Failed to update course in Supabase.");
       }
     }
 
+    this.saveToStorage("courses", this.courses);
     this.notifySubscribers();
 
     return updated;
@@ -4661,10 +4685,11 @@ class DataService {
 
     if (!course) return false;
 
+    const prevCourses = [...this.courses];
+    const prevTopics = [...this.topics];
+    const prevUsers = [...this.users];
+
     this.courses = this.courses.filter((c) => c.id !== courseId);
-
-    this.saveToStorage("courses", this.courses);
-
     this.topics = this.topics.map((t) => {
       if (t.course_id === courseId) {
         return {
@@ -4673,29 +4698,20 @@ class DataService {
           release_status: "archived" as const,
         };
       }
-
       return t;
     });
-
-    this.saveToStorage("topics", this.topics);
-
     this.users = this.users.map((u) => {
       if (u.assigned_courses?.includes(courseId)) {
         return {
           ...u,
-
           assigned_courses: u.assigned_courses.filter((id) => id !== courseId),
-
           enrolledCourseIds: u.enrolledCourseIds?.filter(
             (id) => id !== courseId,
           ),
         };
       }
-
       return u;
     });
-
-    this.saveToStorage("users", this.users);
 
     if (isLiveSupabaseConfigured) {
       try {
@@ -4707,16 +4723,26 @@ class DataService {
           .eq("id", targetId);
 
         if (error) {
+          this.courses = prevCourses;
+          this.topics = prevTopics;
+          this.users = prevUsers;
+          this.notifyListeners();
           console.error("[SkillNova Supabase] deleteCourse error:", error);
-
           throw new Error(error.message);
         }
       } catch (e: any) {
+        this.courses = prevCourses;
+        this.topics = prevTopics;
+        this.users = prevUsers;
+        this.notifyListeners();
         console.error("[SkillNova Supabase] deleteCourse failed:", e);
-
         throw e;
       }
     }
+
+    this.saveToStorage("courses", this.courses);
+    this.saveToStorage("topics", this.topics);
+    this.saveToStorage("users", this.users);
 
     this.addAuditLogEntry({
       action: "delete_course",
@@ -4745,11 +4771,27 @@ class DataService {
     if (!topic) return false;
 
     this.resourceMutationEpoch.topics++;
+    const prevTopics = [...this.topics];
+    const prevLrs = [...this.learningResources];
+    const prevFlashcards = [...this.flashcards];
+    const prevInterviews = [...this.interviews];
+
     this.topics = this.topics.filter((t) => t.id !== topicId);
+    // Match DB ON DELETE SET NULL: preserve learning resources, flashcards, and interviews
+    this.learningResources = this.learningResources.map((r) =>
+      r.topic_id === topicId ? { ...r, topic_id: null } : r,
+    );
+    this.flashcards = this.flashcards.map((f) =>
+      f.topic_id === topicId ? { ...f, topic_id: null } : f,
+    );
+    this.interviews = this.interviews.map((iq) =>
+      iq.topic_id === topicId ? { ...iq, topic_id: null } : iq,
+    );
     this.purgeResourceNotifications(`topic_release:${topicId}:`);
 
     if (!isLiveSupabaseConfigured) {
       this.saveToStorage("topics", this.topics);
+      this.saveToStorage("learning_resources", this.learningResources);
     }
 
     if (isLiveSupabaseConfigured) {
@@ -4762,16 +4804,20 @@ class DataService {
           .eq("id", targetId);
 
         if (error) {
-          this.topics.unshift(topic);
+          this.topics = prevTopics;
+          this.learningResources = prevLrs;
+          this.flashcards = prevFlashcards;
+          this.interviews = prevInterviews;
           this.notifyListeners();
           console.error("[SkillNova Supabase] deleteTopic error:", error);
           throw new Error(error.message);
         }
       } catch (e: any) {
-        if (!this.topics.some((t) => t.id === topicId)) {
-          this.topics.unshift(topic);
-          this.notifyListeners();
-        }
+        this.topics = prevTopics;
+        this.learningResources = prevLrs;
+        this.flashcards = prevFlashcards;
+        this.interviews = prevInterviews;
+        this.notifyListeners();
         console.error("[SkillNova Supabase] deleteTopic error:", e);
         throw e;
       }
@@ -4910,6 +4956,8 @@ class DataService {
 
     if (!mod) return null;
 
+    const prevSnapshot = { ...mod };
+
     if (updates.title) mod.title = updates.title;
 
     if (updates.description !== undefined)
@@ -4918,38 +4966,34 @@ class DataService {
     if (updates.order_index !== undefined)
       mod.order_index = updates.order_index;
 
-    this.saveToStorage("modules", this.modules);
-
     if (isLiveSupabaseConfigured) {
-      try {
-        const modUid = ensureUuid(moduleId);
+      const modUid = ensureUuid(moduleId);
 
-        await supabase
-          .from("modules")
-          .update({
-            title: mod.title,
+      const { error } = await supabase
+        .from("modules")
+        .update({
+          title: mod.title,
+          description: mod.description,
+          order_index: mod.order_index,
+        })
+        .eq("id", modUid);
 
-            description: mod.description,
-
-            order_index: mod.order_index,
-          })
-          .eq("id", modUid);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] updateModule note:", e);
+      if (error) {
+        Object.assign(mod, prevSnapshot);
+        this.notifySubscribers();
+        console.error("[SkillNova Supabase] updateModule error:", error);
+        throw new Error(error.message || "Failed to update module in Supabase.");
       }
     }
 
+    this.saveToStorage("modules", this.modules);
+
     this.addAuditLogEntry({
       action: "edit_module",
-
       resource_id: mod.id,
-
       resource_title: mod.title,
-
       course_id: mod.course_id,
-
       performed_by: "Administrator",
-
       details: `Updated module details: "${mod.title}"`,
     });
 
@@ -4963,9 +5007,8 @@ class DataService {
 
     if (!mod) return false;
 
+    const prevModules = [...this.modules];
     this.modules = this.modules.filter((m) => m.id !== moduleId);
-
-    this.saveToStorage("modules", this.modules);
 
     if (isLiveSupabaseConfigured) {
       try {
@@ -4977,16 +5020,20 @@ class DataService {
           .eq("id", modUid);
 
         if (error) {
+          this.modules = prevModules;
+          this.notifySubscribers();
           console.error("[SkillNova Supabase] deleteModule error:", error);
-
           throw new Error(error.message);
         }
       } catch (e: any) {
+        this.modules = prevModules;
+        this.notifySubscribers();
         console.error("[SkillNova Supabase] deleteModule error:", e);
-
         throw e;
       }
     }
+
+    this.saveToStorage("modules", this.modules);
 
     this.addAuditLogEntry({
       action: "delete_module",
@@ -5254,6 +5301,7 @@ class DataService {
       };
 
       if (isLiveSupabaseConfigured) {
+        this.resourceMutationEpoch.topics++;
         const { data, error } = await supabase
           .from("topics")
           .insert({
@@ -5285,6 +5333,7 @@ class DataService {
           .single();
 
         if (error || !data) {
+          console.error("[SkillNova Supabase] addTopic error:", error);
           throw new Error(error?.message || "Failed to save topic to Supabase.");
         }
         newTopic.id = data.id;
@@ -5452,15 +5501,17 @@ class DataService {
 
     if (!topic) return undefined;
 
+    this.resourceMutationEpoch.topics++;
+    const prevSnapshot = { ...topic };
+
     topic.release_status = "released";
-
     topic.is_published = true;
-
     topic.released_at = new Date().toISOString();
-
     topic.released_by = releasedBy;
 
-    this.saveToStorage("topics", this.topics);
+    if (!isLiveSupabaseConfigured) {
+      this.saveToStorage("topics", this.topics);
+    }
 
     if (isLiveSupabaseConfigured) {
       try {
@@ -5470,45 +5521,38 @@ class DataService {
           .from("topics")
           .update({
             release_status: "released",
-
             is_published: true,
-
+            scheduled_release_at: null,
             released_at: topic.released_at,
-
             released_by: releasedBy,
-
             updated_at: new Date().toISOString(),
           })
           .eq("id", targetId);
 
         if (error) {
+          Object.assign(topic, prevSnapshot);
+          this.notifySubscribers();
           console.error("[SkillNova Supabase] releaseTopic error:", error);
-
           throw new Error(error.message);
         }
       } catch (e: any) {
+        Object.assign(topic, prevSnapshot);
+        this.notifySubscribers();
         console.error("[SkillNova Supabase] releaseTopic failed:", e);
-
         throw e;
       }
     }
 
     this.addAuditLogEntry({
       action: "release",
-
       resource_id: topic.id,
-
       resource_title: topic.title,
-
       course_id: topic.course_id,
-
       performed_by: releasedBy,
-
       details: "Immediately released to student cohort feed",
     });
 
     this.notifyEnrolledStudents(topic);
-
     this.notifySubscribers();
 
     return topic;
@@ -5523,15 +5567,17 @@ class DataService {
 
     if (!topic) return undefined;
 
+    this.resourceMutationEpoch.topics++;
+    const prevSnapshot = { ...topic };
     const isScheduled = Boolean(scheduledIsoDate);
 
     topic.release_status = isScheduled ? "scheduled" : "held";
-
     topic.is_published = false;
-
     topic.scheduled_release_at = scheduledIsoDate;
 
-    this.saveToStorage("topics", this.topics);
+    if (!isLiveSupabaseConfigured) {
+      this.saveToStorage("topics", this.topics);
+    }
 
     if (isLiveSupabaseConfigured) {
       try {
@@ -5541,23 +5587,22 @@ class DataService {
           .from("topics")
           .update({
             release_status: topic.release_status,
-
             is_published: false,
-
-            scheduled_release_at: scheduledIsoDate,
-
+            scheduled_release_at: scheduledIsoDate || null,
             updated_at: new Date().toISOString(),
           })
           .eq("id", targetId);
 
         if (error) {
+          Object.assign(topic, prevSnapshot);
+          this.notifySubscribers();
           console.error("[SkillNova Supabase] holdTopic error:", error);
-
           throw new Error(error.message);
         }
       } catch (e: any) {
+        Object.assign(topic, prevSnapshot);
+        this.notifySubscribers();
         console.error("[SkillNova Supabase] holdTopic failed:", e);
-
         throw e;
       }
     }
@@ -5682,6 +5727,7 @@ class DataService {
         .single();
 
       if (error) {
+        console.error("[SkillNova Supabase] updateTopic error:", error);
         throw new Error(error.message || "Failed to update topic in Supabase.");
       }
     }
@@ -5853,33 +5899,35 @@ class DataService {
 
     if (!sm) return null;
 
+    const prevSnapshot = { ...sm };
+
     if (updates.title) sm.title = updates.title;
 
     if (updates.description !== undefined) sm.description = updates.description;
 
     if (updates.order_index !== undefined) sm.order_index = updates.order_index;
 
-    this.saveToStorage("subModules", this.subModules);
-
     if (isLiveSupabaseConfigured) {
-      try {
-        const targetId = ensureUuid(subModuleId);
+      const targetId = ensureUuid(subModuleId);
 
-        await supabase
-          .from("sub_modules")
-          .update({
-            title: sm.title,
+      const { error } = await supabase
+        .from("sub_modules")
+        .update({
+          title: sm.title,
+          description: sm.description,
+          order_index: sm.order_index,
+        })
+        .eq("id", targetId);
 
-            description: sm.description,
-
-            order_index: sm.order_index,
-          })
-          .eq("id", targetId);
-      } catch (e) {
-        console.warn("[SkillNova Supabase] updateSubModule error:", e);
+      if (error) {
+        Object.assign(sm, prevSnapshot);
+        this.notifySubscribers();
+        console.error("[SkillNova Supabase] updateSubModule error:", error);
+        throw new Error(error.message || "Failed to update sub-module in Supabase.");
       }
     }
 
+    this.saveToStorage("subModules", this.subModules);
     this.notifySubscribers();
 
     return sm;
@@ -6015,6 +6063,7 @@ class DataService {
     const effectiveUploadedBy = this.isValidUuid(this.currentUser?.id) ? this.currentUser?.id : null;
 
     if (isLiveSupabaseConfigured) {
+      this.resourceMutationEpoch.presentations++;
       const insertPayload: Record<string, any> = {
         course_id: courseId,
         module_id: moduleId,
@@ -6039,6 +6088,7 @@ class DataService {
         .single();
 
       if (error || !data) {
+        console.error("[SkillNova Supabase] addPresentation error:", error);
         throw new Error(error?.message || "Failed to save presentation to Supabase.");
       }
 
@@ -6366,8 +6416,8 @@ class DataService {
   }
 
   public async addLearningResource(data: Partial<DbLearningResource>): Promise<DbLearningResource> {
-    if (!data.topic_id || !this.isValidUuid(data.topic_id)) {
-      throw new Error("A valid Topic UUID is required. Please select an existing topic or create a new topic for this module.");
+    if (data.topic_id && !this.isValidUuid(data.topic_id)) {
+      throw new Error("Invalid Topic UUID provided.");
     }
     if (!data.course_id || !this.isValidUuid(data.course_id)) {
       throw new Error("Valid course UUID is required.");
@@ -6395,7 +6445,7 @@ class DataService {
     if (isLiveSupabaseConfigured) {
       this.resourceMutationEpoch.learning_resources++;
       const insertPayload: Record<string, any> = {
-        topic_id: data.topic_id,
+        topic_id: data.topic_id && this.isValidUuid(data.topic_id) ? data.topic_id : null,
         course_id: data.course_id,
         module_id: data.module_id && this.isValidUuid(data.module_id) ? data.module_id : null,
         title: data.title.trim(),
@@ -6419,12 +6469,13 @@ class DataService {
         .single();
 
       if (error || !resRow) {
+        console.error("[SkillNova Supabase] addLearningResource error:", error);
         throw new Error(error?.message || "Failed to save learning resource to Supabase.");
       }
 
       const persisted: DbLearningResource = {
         id: resRow.id,
-        topic_id: resRow.topic_id,
+        topic_id: resRow.topic_id || null,
         course_id: resRow.course_id,
         module_id: resRow.module_id || undefined,
         title: resRow.title,

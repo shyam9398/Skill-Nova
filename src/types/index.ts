@@ -199,7 +199,7 @@ export interface Presentation {
 
 export interface DbLearningResource {
   id: string;
-  topic_id: string;
+  topic_id?: string | null;
   course_id: string;
   module_id?: string;
   title: string;

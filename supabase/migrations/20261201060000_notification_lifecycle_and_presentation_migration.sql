@@ -70,6 +70,32 @@ ALTER TABLE public.topics ADD CONSTRAINT topics_release_status_check
 
 DO $$
 BEGIN
+  -- Decouple learning_resources from cascading topic deletion without touching existing rows
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'learning_resources' AND column_name = 'topic_id' AND is_nullable = 'NO'
+  ) THEN
+    ALTER TABLE public.learning_resources ALTER COLUMN topic_id DROP NOT NULL;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_name = 'learning_resources_topic_id_fkey' AND table_name = 'learning_resources') THEN
+    ALTER TABLE public.learning_resources DROP CONSTRAINT learning_resources_topic_id_fkey;
+    ALTER TABLE public.learning_resources ADD CONSTRAINT learning_resources_topic_id_fkey
+      FOREIGN KEY (topic_id) REFERENCES public.topics(id) ON DELETE SET NULL;
+  END IF;
+
+  -- Decouple generated_summaries from cascading topic deletion without touching existing rows
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'generated_summaries' AND column_name = 'topic_id' AND is_nullable = 'NO'
+  ) THEN
+    ALTER TABLE public.generated_summaries ALTER COLUMN topic_id DROP NOT NULL;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_name = 'generated_summaries_topic_id_fkey' AND table_name = 'generated_summaries') THEN
+    ALTER TABLE public.generated_summaries DROP CONSTRAINT generated_summaries_topic_id_fkey;
+    ALTER TABLE public.generated_summaries ADD CONSTRAINT generated_summaries_topic_id_fkey
+      FOREIGN KEY (topic_id) REFERENCES public.topics(id) ON DELETE SET NULL;
+  END IF;
+
   IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_name = 'flashcards_topic_id_fkey' AND table_name = 'flashcards') THEN
     ALTER TABLE public.flashcards DROP CONSTRAINT flashcards_topic_id_fkey;
     ALTER TABLE public.flashcards ADD CONSTRAINT flashcards_topic_id_fkey

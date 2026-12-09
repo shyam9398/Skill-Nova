@@ -1,0 +1,1357 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg-main: #EAF4FE;
+    --bg-secondary: #FFFFFF;
+    --bg-card: #FFFFFF;
+    --bg-card-hover: #F0F8FF;
+    --bg-soft: #E0F2FE;
+    --border-color: #CBD5E1;
+    --text-primary: #000000;
+    --text-secondary: #1E293B;
+    --text-muted: #475569;
+    --text-headings: #000000;
+    --input-bg: #FFFFFF;
+    --input-text: #000000;
+    --input-border: #CBD5E1;
+    --input-placeholder: #64748B;
+    --electric-blue: #176BFF;
+    --fluorescent-blue: #00A8FF;
+    --neon-cyan: #00E5FF;
+    --header-height: 4rem;
+    --sidebar-width: 0px;
+  }
+
+  .dark {
+    --bg-main: #050816;
+    --bg-secondary: #0B1530;
+    --bg-card: #0D1833;
+    --bg-card-hover: #132247;
+    --bg-soft: rgba(0, 168, 255, 0.12);
+    --border-color: rgba(255, 255, 255, 0.12);
+    --text-primary: #F4F7FF;
+    --text-secondary: #CBD5E1;
+    --text-muted: #9BAAC5;
+    --text-headings: #FFFFFF;
+    --input-bg: #15233A;
+    --input-text: #F0F5FF;
+    --input-border: #1F2E47;
+    --input-placeholder: #64748B;
+    --electric-blue: #00A8FF;
+    --fluorescent-blue: #00A8FF;
+    --neon-cyan: #00E5FF;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: var(--bg-main);
+    color: var(--text-primary);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    max-width: 100vw;
+    overflow-x: hidden;
+    transition: background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  #root {
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Outfit', 'Inter', sans-serif;
+  }
+}
+
+/* ==========================================================================
+   GLOBAL VIEWPORT & MODAL POSITIONING ARCHITECTURE
+   ========================================================================== */
+
+@media (min-width: 1024px) {
+  .admin-layout-root {
+    --sidebar-width: 16rem;
+  }
+  .student-layout-root {
+    --sidebar-width: 16rem;
+  }
+  .student-layout-root.sidebar-collapsed {
+    --sidebar-width: 5rem;
+  }
+}
+
+@media (max-width: 1023px) {
+  :root,
+  .admin-layout-root,
+  .student-layout-root {
+    --sidebar-width: 0px !important;
+  }
+}
+
+/* ==========================================================================
+   MOBILE SIDEBAR CRISP RENDERING ENGINE (Solid, Sharp, Zero Blur)
+   - Eliminates all unintended blur & filter bleed
+   - Ensures solid 100% opaque background
+   - Keeps sidebar strictly above header and mobile backdrop
+   ========================================================================== */
+.sidebar-drawer-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  background-color: rgba(5, 8, 22, 0.65) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  z-index: 40 !important;
+}
+
+@media (max-width: 1023px) {
+  .student-layout-root aside,
+  .admin-layout-root aside {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    z-index: 50 !important;
+    background-color: #FFFFFF !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+    opacity: 1 !important;
+    box-shadow: 4px 0 28px rgba(0, 0, 0, 0.25) !important;
+  }
+
+  .dark .student-layout-root aside,
+  .dark .admin-layout-root aside {
+    background-color: #0B1530 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+    opacity: 1 !important;
+    box-shadow: 4px 0 28px rgba(0, 0, 0, 0.6) !important;
+  }
+}
+
+/* ==========================================================================
+   VIEWPORT-RELATIVE MODAL & FLOATING OVERLAY CENTERING
+   Positioned strictly relative to the complete browser viewport (0, 0, 0, 0)
+   Backdrop covers full viewport without being shifted by sidebar width or header height.
+   Overlay is stationary with overflow: hidden so it never produces scrollbar layout shifts.
+   Centering is enforced using flexbox alignment horizontally & vertically.
+   ========================================================================== */
+.modal-overlay,
+.skillnova-modal-overlay,
+.quiz-modal-overlay,
+.student-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none),
+.admin-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none) {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  display: flex !important;
+  justify-content: center !important;
+  align-items: center !important;
+  padding: 0.5rem !important; /* 8px padding on mobile viewports: prevents horizontal overflow */
+  overflow: hidden !important; /* Stationary overlay: never scrolls to prevent horizontal shifting */
+  overscroll-behavior: contain !important;
+  box-sizing: border-box !important;
+  z-index: 9999 !important;
+  pointer-events: auto !important;
+}
+
+@media (min-width: 640px) {
+  .modal-overlay,
+  .skillnova-modal-overlay,
+  .quiz-modal-overlay,
+  .student-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none),
+  .admin-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none) {
+    padding: 1.25rem !important;
+  }
+}
+
+/* Floating Modal Box: perfectly centered horizontally and vertically in the viewport with internal vertical scrolling */
+.modal-content,
+.skillnova-modal-content,
+.quiz-modal-content,
+.quiz-leaderboard-floating-box {
+  width: min(calc(100vw - 1rem), 1100px) !important;
+  max-width: 1100px !important;
+  max-height: calc(100vh - 20px) !important;
+  max-height: min(calc(100vh - 20px), calc(100dvh - 20px)) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain !important;
+  scrollbar-gutter: stable;
+  scroll-behavior: smooth;
+  display: flex !important;
+  flex-direction: column !important;
+  position: relative !important;
+  margin: auto !important; /* Enforces absolute horizontal & vertical centering */
+  transform: none !important; /* Prevent any horizontal wiggling or shifting */
+  outline: none !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 640px) {
+  .modal-content,
+  .skillnova-modal-content,
+  .quiz-modal-content,
+  .quiz-leaderboard-floating-box {
+    width: min(90vw, 1100px) !important;
+    max-height: calc(100vh - 40px) !important;
+    max-height: min(calc(100vh - 40px), calc(100dvh - 40px)) !important;
+    margin: auto !important;
+  }
+}
+
+/* ==========================================================================
+   RESPONSIVE 16:9 VIDEO WRAPPER & EMBEDDING (Requirement 4 & 5)
+   Container maintains strict 16:9 ratio, fills parent width, and contains media.
+   Inner video, iframe, and player wrappers are absolutely positioned with inset: 0
+   to fill 100% of computed width and height without flexbox collapse or compression.
+   ========================================================================== */
+.video-wrapper {
+  width: 100% !important;
+  max-width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 16px !important;
+  background-color: #000000 !important;
+  box-sizing: border-box !important;
+  display: block !important;
+  margin: 0 !important;
+}
+
+.video-wrapper iframe,
+.video-wrapper video {
+  position: absolute !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  border: 0 !important;
+  object-fit: contain !important;
+  background-color: #000000 !important;
+  box-sizing: border-box !important;
+}
+
+.video-container {
+  width: 100% !important;
+  max-width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 16px !important;
+  background-color: #000000 !important;
+  box-sizing: border-box !important;
+  display: block !important;
+  margin: 0 !important;
+}
+
+.video-container iframe,
+.video-container video {
+  position: absolute !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  border: 0 !important;
+  object-fit: contain !important;
+  background-color: #000000 !important;
+  box-sizing: border-box !important;
+  background-color: #000000 !important;
+  box-sizing: border-box !important;
+}
+
+.video-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 24px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.video-item-card {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  position: relative !important;
+}
+
+.video-inner-frame {
+  position: absolute !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  overflow: hidden !important;
+}
+
+.video-inner-frame iframe {
+  position: absolute !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  border: 0 !important;
+}
+
+:fullscreen .video-wrapper,
+:fullscreen.video-wrapper,
+:fullscreen .video-container,
+:fullscreen.video-container {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  aspect-ratio: auto !important;
+  border-radius: 0 !important;
+}
+
+.pdf-modal-content {
+  overflow: hidden !important;
+}
+
+.student-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none) > div:not(.floating-toast),
+.admin-layout-root .fixed.inset-0:not(.sidebar-drawer-backdrop):not(.theme-flash):not(.pointer-events-none) > div:not(.floating-toast) {
+  max-height: calc(100vh - 40px) !important;
+  max-height: min(calc(100vh - 40px), calc(100dvh - 40px)) !important;
+  position: relative !important;
+  transform: none !important;
+}
+
+/* Custom Sleek Scrollbar for Quiz Floating Box */
+.quiz-leaderboard-floating-box::-webkit-scrollbar,
+.quiz-modal-content::-webkit-scrollbar {
+  width: 8px;
+}
+.quiz-leaderboard-floating-box::-webkit-scrollbar-track,
+.quiz-modal-content::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.05);
+  border-radius: 9999px;
+  margin: 8px 0;
+}
+.quiz-leaderboard-floating-box::-webkit-scrollbar-thumb,
+.quiz-modal-content::-webkit-scrollbar-thumb {
+  background: rgba(23, 107, 255, 0.45);
+  border-radius: 9999px;
+}
+.quiz-leaderboard-floating-box::-webkit-scrollbar-thumb:hover,
+.quiz-modal-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(23, 107, 255, 0.85);
+}
+.dark .quiz-leaderboard-floating-box::-webkit-scrollbar-track,
+.dark .quiz-modal-content::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.05);
+}
+.dark .quiz-leaderboard-floating-box::-webkit-scrollbar-thumb,
+.dark .quiz-modal-content::-webkit-scrollbar-thumb {
+  background: rgba(0, 229, 255, 0.45);
+}
+.dark .quiz-leaderboard-floating-box::-webkit-scrollbar-thumb:hover,
+.dark .quiz-modal-content::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.85);
+}
+
+/* Internal scrollable modal body when content exceeds available height */
+.modal-body,
+.skillnova-modal-body,
+.quiz-modal-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain !important;
+}
+
+/* ==========================================================================
+   LIGHT SKY BLUE FLUORESCENT THEME (LIGHT MODE)
+   Luminous, refreshing sky blue ambiance with subtle fluorescent cyan & blue glows
+   ========================================================================== */
+html:not(.dark) body {
+  background-color: #EAF4FE;
+  background-image: 
+    radial-gradient(ellipse 90% 60% at 50% -10%, rgba(0, 229, 255, 0.22), transparent 70%),
+    radial-gradient(circle at 12% 40%, rgba(0, 168, 255, 0.12), transparent 45%),
+    radial-gradient(circle at 88% 65%, rgba(23, 107, 255, 0.08), transparent 50%),
+    linear-gradient(180deg, #EAF4FE 0%, #E1F0FE 35%, #EDF7FF 100%);
+  background-attachment: fixed;
+  color: #000000;
+}
+
+/* Cosmic Dark Theme Background & Gradients */
+.dark body {
+  background-color: #050816;
+  background-image: 
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(0, 168, 255, 0.18), transparent 70%),
+    radial-gradient(circle at 10% 40%, rgba(0, 229, 255, 0.05), transparent 40%),
+    radial-gradient(circle at 90% 70%, rgba(23, 107, 255, 0.08), transparent 50%),
+    linear-gradient(180deg, #050816 0%, #070D22 35%, #0B1530 100%);
+  background-attachment: fixed;
+  color: #F4F7FF;
+}
+
+/* Cosmic Background Stars (Dark Mode) */
+.dark .cosmic-starfield {
+  background-image: 
+    radial-gradient(1px 1px at 45px 60px, #ffffff, rgba(0,0,0,0)),
+    radial-gradient(1.5px 1.5px at 150px 180px, #00E5FF, rgba(0,0,0,0)),
+    radial-gradient(1px 1px at 280px 110px, #ffffff, rgba(0,0,0,0)),
+    radial-gradient(2px 2px at 390px 290px, #00A8FF, rgba(0,0,0,0)),
+    radial-gradient(1px 1px at 520px 210px, #ffffff, rgba(0,0,0,0)),
+    radial-gradient(1.5px 1.5px at 680px 380px, #00E5FF, rgba(0,0,0,0)),
+    radial-gradient(1px 1px at 810px 130px, #ffffff, rgba(0,0,0,0)),
+    radial-gradient(2px 2px at 950px 260px, #00A8FF, rgba(0,0,0,0));
+  background-repeat: repeat;
+  background-size: 800px 800px;
+}
+
+/* QR Codes must ALWAYS retain white background with dark QR modules */
+.qr-container,
+.qr-code,
+img[alt*="QR"],
+img[alt*="qr"] {
+  background-color: #FFFFFF !important;
+  color: #000000 !important;
+}
+
+/* ==========================================================================
+   THEME-WIDE TEXT CONTRAST ENGINE
+   Light mode: Crisp dark text on light backgrounds; crisp white text on intentional dark cards
+   Dark mode:  Crisp white/light text on dark backgrounds; crisp dark text on intentional light cards
+   ========================================================================== */
+
+/* ==========================================================================
+   THEME-WIDE TEXT CONTRAST ENGINE
+   Light mode: Solid, crisp dark black text on light backgrounds; crisp white on intentional dark cards
+   Dark mode:  Crisp white/light text on dark backgrounds; crisp dark text on intentional light cards
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. GLOBAL LIGHT THEME (html:not(.dark))
+   High-contrast typography: Dark Charcoal #1F2937, Near-Black #111827
+   Font weights: Main headings (700-800), Section headings (600-700), Regular text (500-600)
+   -------------------------------------------------------------------------- */
+
+html:not(.dark) {
+  color: #1F2937;
+  background-color: #F8FAFC;
+}
+
+html:not(.dark) body {
+  color: #1F2937;
+  background-color: #F8FAFC;
+}
+
+/* Main Headings outside dark surfaces: Near-Black #111827, Extra Bold (700-800) */
+html:not(.dark) :is(h1, h2, .text-3xl, .text-2xl):not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.login-brand-link *):not(.login-navbar *):not(.video-wrapper *) {
+  color: #111827 !important;
+  font-weight: 800 !important;
+}
+
+/* Section Headings outside dark surfaces: Near-Black #111827, Bold (600-700) */
+html:not(.dark) :is(h3, h4, .text-xl, .text-lg):not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.login-brand-link *):not(.login-navbar *):not(.video-wrapper *) {
+  color: #111827 !important;
+  font-weight: 700 !important;
+}
+
+/* Subheadings outside dark surfaces: Dark Charcoal #1F2937, Semi-Bold (600-700) */
+html:not(.dark) :is(h5, h6, .text-base):not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.login-brand-link *):not(.login-navbar *):not(.video-wrapper *) {
+  color: #1F2937 !important;
+  font-weight: 600 !important;
+}
+
+/* Paragraphs & Regular text outside dark surfaces: Dark Charcoal #1F2937, Medium (500-600) */
+html:not(.dark) p:not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.login-brand-link *):not(.login-navbar *):not(.video-wrapper *) {
+  color: #1F2937 !important;
+  font-weight: 500 !important;
+}
+
+/* Form labels, definitions outside dark surfaces: Deep near-black (#111827), Bold */
+html:not(.dark) :is(label, dt, dd):not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.login-brand-link *):not(.login-navbar *):not(.video-wrapper *) {
+  color: #111827 !important;
+  font-weight: 700 !important;
+}
+
+/* List items outside dark containers: Dark Charcoal #1F2937, Medium */
+html:not(.dark) li:not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.video-wrapper *) {
+  color: #1F2937 !important;
+  font-weight: 500 !important;
+}
+
+/* Student & Admin Sidebar Navigation Items (Light Theme) */
+html:not(.dark) :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .nav-item:not(.active),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):not(.intentional-dark *):not(.login-navbar *) {
+  color: #1F2937 !important;
+  font-weight: 700 !important;
+}
+
+html:not(.dark) :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .nav-item:not(.active),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):not(.intentional-dark *):not(.login-navbar *):hover {
+  color: #111827 !important;
+  background-color: #E2E8F0 !important;
+}
+
+html:not(.dark) :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .nav-item:not(.active),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):not(.intentional-dark *):not(.login-navbar *) :is(span:not(.student-badge):not(.admin-badge):not(.badge):not([class*="bg-"]), svg) {
+  color: #1F2937 !important;
+  stroke: #1F2937 !important;
+}
+
+html:not(.dark) :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .nav-item:not(.active),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):not(.intentional-dark *):not(.login-navbar *):hover :is(span:not(.student-badge):not(.admin-badge):not(.badge):not([class*="bg-"]), svg) {
+  color: #111827 !important;
+  stroke: #111827 !important;
+}
+
+/* Active Navigation Item in Light Theme: Strong vibrant blue (#176BFF) with pure white (#FFFFFF) text & icon */
+html:not(.dark) :is(
+  nav a.active,
+  nav a[aria-current="page"],
+  .student-nav-item.active,
+  .admin-nav-item.active,
+  .active-nav-item
+) {
+  background-color: #176BFF !important;
+  color: #FFFFFF !important;
+}
+
+html:not(.dark) :is(
+  nav a.active,
+  nav a[aria-current="page"],
+  .student-nav-item.active,
+  .admin-nav-item.active,
+  .active-nav-item
+) :is(span:not(.student-badge):not(.admin-badge):not(.badge), svg, div, strong) {
+  color: #FFFFFF !important;
+  stroke: #FFFFFF !important;
+  fill: currentColor;
+}
+
+/* Sidebar Badges (Normal / Inactive State in Light Theme) */
+html:not(.dark) :is(.student-badge, .admin-badge, nav .badge) {
+  background-color: #EAF3FF !important;
+  color: #176BFF !important;
+  border-color: rgba(23, 107, 255, 0.25) !important;
+  font-weight: 800 !important;
+}
+
+/* Sidebar Badges on Active Navigation Item */
+html:not(.dark) :is(nav a.active, .student-nav-item.active, .admin-nav-item.active) :is(.student-badge, .admin-badge, .badge) {
+  background-color: rgba(255, 255, 255, 0.22) !important;
+  color: #FFFFFF !important;
+  border-color: rgba(255, 255, 255, 0.35) !important;
+  font-weight: 800 !important;
+}
+
+/* Student Profile Card Details in Light Theme */
+html:not(.dark) .student-profile-name {
+  color: #111827 !important;
+  font-weight: 800 !important;
+}
+html:not(.dark) .student-profile-branch {
+  color: #176BFF !important;
+  font-weight: 700 !important;
+}
+html:not(.dark) .student-profile-year {
+  color: #1F2937 !important;
+  font-weight: 600 !important;
+}
+
+/* Logout Button in Light Theme */
+html:not(.dark) .student-logout-btn,
+html:not(.dark) .student-logout-btn :is(span, svg) {
+  color: #DC2626 !important;
+  stroke: #DC2626 !important;
+  font-weight: 700 !important;
+}
+html:not(.dark) .student-logout-btn:hover {
+  background-color: #FEF2F2 !important;
+  color: #B91C1C !important;
+}
+
+/* Tables outside dark containers */
+html:not(.dark) table thead {
+  background-color: #F1F5F9 !important;
+  color: #111827 !important;
+}
+
+html:not(.dark) table thead th {
+  color: #111827 !important;
+  font-weight: 700 !important;
+}
+
+html:not(.dark) table tbody td {
+  color: #1F2937 !important;
+  font-weight: 500 !important;
+}
+
+html:not(.dark) table tbody tr {
+  border-color: #E2E8F0 !important;
+}
+
+html:not(.dark) table tbody tr:hover {
+  background-color: #F8FAFC !important;
+}
+
+/* Form controls outside dark containers */
+html:not(.dark) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  color: #111827 !important;
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  font-weight: 500 !important;
+}
+
+html:not(.dark) input::placeholder,
+html:not(.dark) textarea::placeholder {
+  color: #4B5563 !important;
+  font-weight: 500 !important;
+}
+
+html:not(.dark) select option {
+  background-color: #FFFFFF !important;
+  color: #111827 !important;
+}
+
+/* Primary dark text overrides on light surfaces (#111827) */
+html:not(.dark) :is(
+  .text-slate-900, .text-slate-800,
+  .text-zinc-900, .text-zinc-800,
+  .text-gray-900, .text-gray-800,
+  .text-black,
+  .text-\[\#0B1220\], .text-\[\#0A111E\], .text-\[\#15243B\], .text-\[\#15233A\]
+) {
+  color: #111827 !important;
+  font-weight: 700 !important;
+}
+
+/* Secondary & Description text overrides on light surfaces: Dark Charcoal (#1F2937, font-weight: 500) */
+html:not(.dark) :is(
+  .text-slate-700, .text-slate-600,
+  .text-zinc-700, .text-zinc-600,
+  .text-gray-700, .text-gray-600,
+  .text-\[\#475569\], .text-\[\#64748B\], .text-\[\#73839B\]
+) {
+  color: #1F2937 !important;
+  font-weight: 500 !important;
+}
+
+/* Muted & Secondary info overrides on light surfaces: Dark Charcoal (#1F2937 - never washed out) */
+html:not(.dark) :is(
+  .text-slate-500, .text-slate-400,
+  .text-zinc-500, .text-zinc-400,
+  .text-gray-500, .text-gray-400,
+  .text-\[\#9BAAC2\], .text-\[\#9BAAC5\]
+) {
+  color: #1F2937 !important;
+  font-weight: 500 !important;
+}
+
+/* ==========================================================================
+   LIGHT THEME ICON COLOR ENGINE (Requirement 2)
+   Change icons in Light Theme to dark navy / charcoal (#1F2937 / #111827).
+   Keep icons consistent with their associated text.
+   Preserve existing blue accent colors for active navigation items, highlights,
+   primary actions, and semantic badges (rose, emerald, amber, purple).
+   ========================================================================== */
+
+/* Universal Light Theme Lucide SVG Icon Rule */
+html:not(.dark) svg:not(.intentional-dark *):not(.dark-card *):not(.dark-section *):not(.video-wrapper *):not(.video-container *):not(.btn-primary *):not([class*="bg-[#176BFF]"] *):not([class*="bg-[#00A3FF]"] *):not([class*="bg-[#00A8FF]"] *):not([class*="bg-blue-"] *):not([class*="bg-emerald-"] *):not([class*="bg-rose-"] *):not([class*="bg-red-"] *):not([class*="bg-purple-"] *):not([class*="text-[#176BFF]"]):not([class*="text-[#00A3FF]"]):not([class*="text-[#00A8FF]"]):not([class*="text-[#00E5FF]"]):not([class*="text-[#00D4B8]"]):not([class*="text-blue-"]):not([class*="text-emerald-"]):not([class*="text-green-"]):not([class*="text-rose-"]):not([class*="text-red-"]):not([class*="text-amber-"]):not([class*="text-yellow-"]):not([class*="text-purple-"]):not([class*="text-indigo-"]):not([class*="text-cyan-"]):not([class*="fill-amber"]):not([class*="fill-emerald"]):not([class*="fill-rose"]):not([class*="fill-red"]):not([class*="fill-purple"]):not([class*="fill-[#"]):not(.student-badge *):not(.admin-badge *):not(.active *) {
+  color: #1F2937 !important;
+  stroke: #1F2937 !important;
+}
+
+/* Neutral buttons and action cards icon color in Light Theme */
+html:not(.dark) :is(button, a):not(.btn-primary):not([class*="bg-[#176BFF]"]):not([class*="bg-[#00A3FF]"]):not([class*="bg-[#00A8FF]"]):not([class*="bg-blue-"]):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-red-"]):not([class*="bg-purple-"]):not(.active) svg:not([class*="text-"]):not([class*="fill-"]) {
+  color: #1F2937 !important;
+  stroke: #1F2937 !important;
+}
+
+/* Navigation & Header action icons */
+html:not(.dark) header button:not(.btn-primary) svg:not([class*="text-[#176BFF]"]):not([class*="text-[#00A3FF]"]):not([class*="text-[#00A8FF]"]):not([class*="text-amber"]):not([class*="text-rose"]):not([class*="text-red"]) {
+  color: #1F2937 !important;
+  stroke: #1F2937 !important;
+}
+
+/* --------------------------------------------------------------------------
+   2. INTENTIONAL DARK CARDS, SECTIONS & MODALS IN LIGHT THEME
+   Scoped strictly to elements marked with intentional dark classes or
+   standalone dark background classes (never Tailwind dark: variant prefixes)
+   -------------------------------------------------------------------------- */
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"],
+  [class^="from-[#0D1833]"], [class*=" from-[#0D1833]"],
+  [class^="from-[#0E1729]"], [class*=" from-[#0E1729]"],
+  [class^="from-[#0A101D]"], [class*=" from-[#0A101D]"],
+  [class^="from-[#101F3B]"], [class*=" from-[#101F3B]"]
+) {
+  color: #F4F7FF;
+}
+
+/* Headings inside intentional dark surfaces: Crisp Pure White */
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"],
+  [class^="from-[#0D1833]"], [class*=" from-[#0D1833]"],
+  [class^="from-[#0E1729]"], [class*=" from-[#0E1729]"],
+  [class^="from-[#0A101D]"], [class*=" from-[#0A101D]"],
+  [class^="from-[#101F3B]"], [class*=" from-[#101F3B]"]
+) :is(h1, h2, h3, h4, h5, h6, h1 *, h2 *, h3 *, h4 *, h5 *, h6 *, strong, b, .text-white, .dark-text-white, .text-\[\#F0F5FF\], .text-\[\#F4F7FF\]) {
+  color: #FFFFFF !important;
+}
+
+/* Paragraphs inside intentional dark surfaces: Crisp light slate (#CBD5E1) */
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"],
+  [class^="from-[#0D1833]"], [class*=" from-[#0D1833]"],
+  [class^="from-[#0E1729]"], [class*=" from-[#0E1729]"],
+  [class^="from-[#0A101D]"], [class*=" from-[#0A101D]"],
+  [class^="from-[#101F3B]"], [class*=" from-[#101F3B]"]
+) :is(p, p *, .text-slate-200, .text-slate-300, .text-\[\#CBD5E1\], .text-\[\#F0F5FF\], .text-\[\#F4F7FF\]) {
+  color: #CBD5E1 !important;
+}
+
+/* Labels and muted details inside intentional dark surfaces */
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"],
+  [class^="from-[#0D1833]"], [class*=" from-[#0D1833]"],
+  [class^="from-[#0E1729]"], [class*=" from-[#0E1729]"],
+  [class^="from-[#0A101D]"], [class*=" from-[#0A101D]"],
+  [class^="from-[#101F3B]"], [class*=" from-[#101F3B]"]
+) :is(label, dt, dd, li, .text-slate-400, .text-\[\#9BAAC2\], .text-\[\#9BAAC5\], .text-\[\#73839B\]) {
+  color: #9BAAC5 !important;
+}
+
+/* Form controls inside intentional dark surfaces */
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"]
+) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  color: #F0F5FF !important;
+  background-color: #15233A !important;
+  border-color: #1F2E47 !important;
+}
+
+html:not(.dark) :is(
+  .dark-section,
+  .dark-card,
+  .intentional-dark,
+  [data-theme="dark"],
+  [class^="bg-[#0A101D]"], [class*=" bg-[#0A101D]"],
+  [class^="bg-[#0B1220]"], [class*=" bg-[#0B1220]"],
+  [class^="bg-[#0A0E17]"], [class*=" bg-[#0A0E17]"],
+  [class^="bg-[#060B18]"], [class*=" bg-[#060B18]"],
+  [class^="bg-[#080E1C]"], [class*=" bg-[#080E1C]"],
+  [class^="bg-[#101A2D]"], [class*=" bg-[#101A2D]"],
+  [class^="bg-[#15233A]"], [class*=" bg-[#15233A]"],
+  [class^="bg-[#0B132B]"], [class*=" bg-[#0B132B]"],
+  [class^="bg-[#0B1530]"], [class*=" bg-[#0B1530]"]
+) :is(input::placeholder, textarea::placeholder) {
+  color: #64748B !important;
+}
+
+/* Explicit Table Support for Tables inside Dark Containers in Light Mode */
+html:not(.dark) table:where(.dark-card, .dark-section, [class*="bg-[#101A2D]"], [class*="bg-[#0A101D]"], [class*="bg-[#0B1530]"], [class*="bg-[#091226]"], [class*="bg-[#060B18]"]) * thead {
+  background-color: #0A101D !important;
+  color: #77B4FF !important;
+}
+html:not(.dark) table:where(.dark-card, .dark-section, [class*="bg-[#101A2D]"], [class*="bg-[#0A101D]"], [class*="bg-[#0B1530]"], [class*="bg-[#091226]"], [class*="bg-[#060B18]"]) * thead th {
+  color: #77B4FF !important;
+}
+html:not(.dark) table:where(.dark-card, .dark-section, [class*="bg-[#101A2D]"], [class*="bg-[#0A101D]"], [class*="bg-[#0B1530]"], [class*="bg-[#091226]"], [class*="bg-[#060B18]"]) * tbody td {
+  color: #F0F5FF !important;
+}
+
+/* --------------------------------------------------------------------------
+   3. ACTION BUTTONS & BADGES WITH DARK/VIBRANT BACKGROUNDS (Light Mode)
+   Restricted to actual solid buttons/badges; does NOT match pastel (50/100) backgrounds
+   -------------------------------------------------------------------------- */
+html:not(.dark) :is(
+  .btn-primary,
+  button.btn-primary,
+  button.text-white,
+  a.text-white,
+  [class^="bg-[#176BFF]"], [class*=" bg-[#176BFF]"],
+  [class^="bg-[#00A8FF]"], [class*=" bg-[#00A8FF]"],
+  [class^="bg-[#00A3FF]"], [class*=" bg-[#00A3FF]"],
+  [class^="bg-[#397BFF]"], [class*=" bg-[#397BFF]"],
+  [class*="bg-blue-600"], [class*="bg-blue-700"], [class*="bg-blue-800"],
+  [class*="bg-emerald-600"], [class*="bg-emerald-700"], [class*="bg-emerald-800"],
+  [class*="bg-rose-600"], [class*="bg-rose-700"],
+  [class*="bg-red-600"], [class*="bg-red-700"],
+  [class*="bg-purple-600"], [class*="bg-purple-700"],
+  [class*="bg-indigo-600"], [class*="bg-indigo-700"]
+) {
+  color: #FFFFFF !important;
+}
+
+html:not(.dark) :is(
+  .btn-primary,
+  button.btn-primary,
+  button.text-white,
+  a.text-white,
+  [class^="bg-[#176BFF]"], [class*=" bg-[#176BFF]"],
+  [class^="bg-[#00A8FF]"], [class*=" bg-[#00A8FF]"],
+  [class^="bg-[#00A3FF]"], [class*=" bg-[#00A3FF]"],
+  [class^="bg-[#397BFF]"], [class*=" bg-[#397BFF]"],
+  [class*="bg-blue-600"], [class*="bg-blue-700"], [class*="bg-blue-800"],
+  [class*="bg-emerald-600"], [class*="bg-emerald-700"], [class*="bg-emerald-800"],
+  [class*="bg-rose-600"], [class*="bg-rose-700"],
+  [class*="bg-red-600"], [class*="bg-red-700"],
+  [class*="bg-purple-600"], [class*="bg-purple-700"],
+  [class*="bg-indigo-600"], [class*="bg-indigo-700"]
+) :is(span, svg, strong, b, p, div) {
+  color: #FFFFFF !important;
+}
+
+/* --------------------------------------------------------------------------
+   4. DARK THEME (.dark / html.dark)
+   All text is crisp white / luminous silver, surfaces are deep cosmic navy
+   -------------------------------------------------------------------------- */
+.dark {
+  color: #F4F7FF;
+}
+
+.dark body {
+  color: #F4F7FF;
+}
+
+.dark :is(h1, h2, h3, h4, h5, h6) {
+  color: #FFFFFF !important;
+  font-weight: 700;
+}
+
+.dark p {
+  color: #CBD5E1 !important;
+}
+
+.dark :is(label, dt, dd) {
+  color: #E2E8F0 !important;
+  font-weight: 600;
+}
+
+.dark li {
+  color: #E2E8F0 !important;
+}
+
+/* Headings and primary dark text -> crisp luminous white in dark mode */
+.dark :is(.text-\[\#0B1220\], .text-\[\#0A111E\], .text-\[\#15243B\], .text-\[\#15233A\], .text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800, .text-zinc-900, .text-zinc-800, .text-black) {
+  color: #FFFFFF !important;
+}
+
+/* Secondary & muted dark text -> legible silver/slate in dark mode */
+.dark :is(.text-\[\#475569\], .text-\[\#64748B\], .text-\[\#73839B\], .text-slate-700, .text-slate-600, .text-slate-500, .text-slate-400, .text-gray-700, .text-gray-600, .text-gray-500, .text-gray-400, .text-zinc-600, .text-zinc-500, .text-\[\#9BAAC2\], .text-\[\#9BAAC5\]) {
+  color: #9BAAC5 !important;
+}
+
+/* Dark mode surfaces */
+.dark .bg-white:not(.qr-code):not(.qr-container):not(.light-card):not([alt*="QR"]):not([alt*="qr"]) {
+  background-color: #0D1833 !important;
+}
+
+.dark :is(.bg-\[\#F5F9FF\], .bg-\[\#F8FAFC\], .bg-\[\#FAFCFF\], .bg-\[\#F1F5F9\], .bg-\[\#F0F6FF\], .bg-\[\#F0F7FF\], .bg-\[\#d8e9ff\], .bg-slate-50, .bg-slate-100, .bg-gray-50, .bg-gray-100):not(.qr-code):not(.qr-container):not(.light-card) {
+  background-color: #070D1E !important;
+}
+
+.dark :is(.bg-\[\#EAF3FF\], .bg-\[\#EAF4FF\], .bg-\[\#E1EEFD\], .bg-\[\#E2EDFF\]) {
+  background-color: rgba(0, 168, 255, 0.12) !important;
+}
+
+/* Light borders -> subtle translucent borders in dark mode */
+.dark :is(.border-\[\#DFE9F6\], .border-\[\#E2E8F0\], .border-\[\#BFDBFE\], .border-slate-200, .border-slate-300, .border-gray-200, .border-gray-300) {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* Form controls in dark mode */
+.dark :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background-color: #0B1530 !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  color: #F4F7FF !important;
+}
+
+.dark :is(input::placeholder, textarea::placeholder) {
+  color: #6C7D9C !important;
+}
+
+.dark select option {
+  background-color: #0B1530 !important;
+  color: #F4F7FF !important;
+}
+
+/* Status Badges & Pills in Dark Mode */
+.dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.15) !important;
+  color: #34D399 !important;
+  border-color: rgba(16, 185, 129, 0.3) !important;
+}
+
+.dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.15) !important;
+  color: #FBBF24 !important;
+  border-color: rgba(245, 158, 11, 0.3) !important;
+}
+
+.dark :is(.bg-rose-50, .bg-red-50) {
+  background-color: rgba(244, 63, 94, 0.15) !important;
+  color: #FB7185 !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+/* --------------------------------------------------------------------------
+   5. NAVIGATION & SIDEBAR IN DARK THEME
+   Crisp silver inactive links, luminous active links, vibrant badges
+   -------------------------------------------------------------------------- */
+.dark :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+) {
+  color: #CBD5E1 !important;
+}
+
+.dark :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):hover {
+  color: #FFFFFF !important;
+  background-color: #0D1833 !important;
+}
+
+.dark :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+) :is(span:not(.student-badge):not(.admin-badge):not(.badge), svg) {
+  color: #CBD5E1 !important;
+}
+
+.dark :is(
+  nav a:not(.active):not([aria-current="page"]),
+  .student-nav-item:not(.active),
+  .admin-nav-item:not(.active)
+):hover :is(span:not(.student-badge):not(.admin-badge):not(.badge), svg) {
+  color: #FFFFFF !important;
+}
+
+/* Active Navigation Item in Dark Theme */
+.dark :is(
+  nav a.active,
+  nav a[aria-current="page"],
+  .student-nav-item.active,
+  .admin-nav-item.active,
+  .active-nav-item
+) {
+  background-color: #176BFF !important;
+  color: #FFFFFF !important;
+}
+
+.dark :is(
+  nav a.active,
+  nav a[aria-current="page"],
+  .student-nav-item.active,
+  .admin-nav-item.active,
+  .active-nav-item
+) :is(span:not(.student-badge):not(.admin-badge):not(.badge), svg, div, strong) {
+  color: #FFFFFF !important;
+}
+
+/* Sidebar Badges in Dark Theme */
+.dark :is(.student-badge, .admin-badge, nav .badge) {
+  background-color: rgba(0, 168, 255, 0.15) !important;
+  color: #00E5FF !important;
+  border-color: rgba(0, 168, 255, 0.3) !important;
+  font-weight: 800 !important;
+}
+
+.dark :is(nav a.active, .student-nav-item.active, .admin-nav-item.active) :is(.student-badge, .admin-badge, .badge) {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  color: #FFFFFF !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  font-weight: 800 !important;
+}
+
+/* Student Profile Details in Dark Theme */
+.dark .student-profile-name {
+  color: #FFFFFF !important;
+}
+.dark .student-profile-branch {
+  color: #00E5FF !important;
+}
+.dark .student-profile-year {
+  color: #CBD5E1 !important;
+}
+
+/* Student Logout in Dark Theme */
+.dark .student-logout-btn,
+.dark .student-logout-btn :is(span, svg) {
+  color: #F87171 !important;
+}
+.dark .student-logout-btn:hover {
+  background-color: rgba(239, 68, 68, 0.15) !important;
+}
+
+/* --------------------------------------------------------------------------
+   6. SKILLNOVA AUTH & LOGIN BRANDING (LIGHT & DARK THEMES)
+   Guarantees pure white branding and light-grey tagline on cinematic backgrounds
+   -------------------------------------------------------------------------- */
+.login-navbar,
+html:not(.dark) .login-navbar,
+.dark .login-navbar {
+  background-color: rgba(5, 8, 22, 0.65) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.15) !important;
+}
+
+.login-brand-link,
+.login-brand-link:visited,
+html:not(.dark) .login-brand-link,
+.dark .login-brand-link {
+  color: #FFFFFF !important;
+  text-decoration: none !important;
+}
+
+.login-brand-link .brand-title,
+html:not(.dark) .login-brand-link .brand-title,
+.dark .login-brand-link .brand-title {
+  color: #FFFFFF !important;
+  font-weight: 900 !important;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6) !important;
+}
+
+.login-brand-link .brand-nova,
+html:not(.dark) .login-brand-link .brand-nova,
+.dark .login-brand-link .brand-nova {
+  color: #00D9FF !important;
+  text-shadow: 0 0 12px rgba(0, 217, 255, 0.5) !important;
+}
+
+.login-brand-link .brand-tagline,
+html:not(.dark) .login-brand-link .brand-tagline,
+.dark .login-brand-link .brand-tagline {
+  color: #CBD5E1 !important;
+  letter-spacing: 0.15em !important;
+  font-weight: 700 !important;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8) !important;
+}
+
+/* Exclude login navbar controls from global light text darkening */
+html:not(.dark) .login-navbar a:not(.login-brand-link),
+html:not(.dark) .login-navbar button {
+  color: #FFFFFF !important;
+}
+html:not(.dark) .login-navbar a:not(.login-brand-link) span {
+  color: #FFFFFF !important;
+}
+
+/* Tables in dark mode */
+.dark table thead {
+  background-color: #0B1530 !important;
+  color: #9BAAC5 !important;
+}
+
+.dark table thead th {
+  color: #FFFFFF !important;
+}
+
+.dark table tbody td {
+  color: #E2E8F0 !important;
+}
+
+.dark table tbody tr {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.dark table tbody tr:hover {
+  background-color: rgba(0, 168, 255, 0.06) !important;
+}
+
+/* --------------------------------------------------------------------------
+   5. INTENTIONAL LIGHT CARDS IN DARK THEME
+   -------------------------------------------------------------------------- */
+.dark :is(.light-card, .light-section, .qr-container, .qr-code, img[alt*="QR"], img[alt*="qr"]) {
+  background-color: #FFFFFF !important;
+  color: #000000 !important;
+}
+
+.dark :is(.light-card, .light-section, .qr-container, .qr-code) :is(h1, h2, h3, h4, h5, h6, p, span, strong, b, label, div) {
+  color: #000000 !important;
+}
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-main);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--fluorescent-blue);
+}
+
+.dark ::-webkit-scrollbar-track {
+  background: #050816;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #00A8FF;
+}
+
+/* Utility Animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.05);
+  }
+}
+
+.animate-pulseGlow {
+  animation: pulseGlow 4s ease-in-out infinite;
+}
+
+/* Reduced Motion Support */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ==========================================================================
+   STUDENT DASHBOARD NOTIFICATION TICKER MARQUEE
+   ========================================================================== */
+@keyframes ticker-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-ticker {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: ticker-marquee 35s linear infinite;
+  will-change: transform;
+}
+
+.animate-ticker:hover,
+.animate-ticker:focus-within,
+.ticker-paused {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ticker {
+    animation: none !important;
+    overflow-x: auto;
+  }
+}
+
+/* ==========================================================================
+   GLOBAL QUIZ LEADERBOARD PODIUM & CELEBRATION STYLES
+   ========================================================================== */
+@keyframes gold-sparkle {
+  0%, 100% {
+    opacity: 0.8;
+    transform: scale(1);
+    box-shadow: 0 0 25px rgba(245, 158, 11, 0.4), inset 0 0 15px rgba(251, 191, 36, 0.3);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.02);
+    box-shadow: 0 0 45px rgba(245, 158, 11, 0.75), inset 0 0 25px rgba(251, 191, 36, 0.5);
+  }
+}
+
+@keyframes silver-sparkle {
+  0%, 100% {
+    opacity: 0.85;
+    box-shadow: 0 0 18px rgba(203, 213, 225, 0.3);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 30px rgba(203, 213, 225, 0.55);
+  }
+}
+
+@keyframes bronze-sparkle {
+  0%, 100% {
+    opacity: 0.85;
+    box-shadow: 0 0 15px rgba(180, 83, 9, 0.25);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 25px rgba(180, 83, 9, 0.45);
+  }
+}
+
+@keyframes confetti-pop {
+  0% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-80px) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+.podium-gold-glow {
+  animation: gold-sparkle 3s ease-in-out infinite;
+}
+
+.podium-silver-glow {
+  animation: silver-sparkle 4s ease-in-out infinite;
+}
+
+.podium-bronze-glow {
+  animation: bronze-sparkle 4s ease-in-out infinite;
+}
+
+.confetti-particle {
+  position: absolute;
+  pointer-events: none;
+  animation: confetti-pop 2.5s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .podium-gold-glow,
+  .podium-silver-glow,
+  .podium-bronze-glow,
+  .confetti-particle {
+    animation: none !important;
+  }
+}
+
